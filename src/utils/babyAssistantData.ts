@@ -120,13 +120,21 @@ export function buildBabyAssistantData(
     .map((v) => {
       const expectedDate = getVaccineExpectedDate(db.baby.birthDate, v);
       const diff = daysUntilDate(expectedDate);
-      return { v, diff };
+      return { v, diff, expectedDate };
     })
     .sort((a, b) => a.diff - b.diff)[0];
   let nextVaccine = t.common.none;
   if (nextVac) {
     const tv = translateVaccine(nextVac.v, t);
-    nextVaccine = `${tv.stageLabel} - ${tv.name} - ${formatDaysRemainingLocalized(nextVac.diff, lang)}`;
+    if (lang === 'ar') {
+      const dObj = new Date(`${nextVac.expectedDate}T12:00:00`);
+      const dateShortAr = !Number.isNaN(dObj.getTime())
+        ? `${dObj.getDate()} ${t.common.months[dObj.getMonth()]}`
+        : nextVac.expectedDate;
+      nextVaccine = `${tv.stageLabel} نهار ${dateShortAr}، فالمركز الصحي (${formatDaysRemainingLocalized(nextVac.diff, lang)})`;
+    } else {
+      nextVaccine = `${tv.stageLabel} - ${tv.name} - ${formatDaysRemainingLocalized(nextVac.diff, lang)}`;
+    }
   }
 
   // Active medicines
@@ -255,6 +263,19 @@ const DARIJA_REPLACEMENTS: Array<[RegExp, string]> = [
   [/(?<![A-Za-zÀ-ÿ])b[ée]b[ée]s?(?![A-Za-zÀ-ÿ])/gi, 'طفل'],
   [/(?<![A-Za-zÀ-ÿ])enfants?(?![A-Za-zÀ-ÿ])/gi, 'طفل'],
   [/(?<![A-Za-zÀ-ÿ])baby(?![A-Za-zÀ-ÿ])/gi, 'طفل'],
+  [/(?<![A-Za-zÀ-ÿ])centre\s+de\s+sant[ée](?![A-Za-zÀ-ÿ])/gi, 'المركز الصحي'],
+  [/(?<![A-Za-zÀ-ÿ])(?:janvier|january)(?![A-Za-zÀ-ÿ])/gi, 'يناير'],
+  [/(?<![A-Za-zÀ-ÿ])(?:f[ée]vrier|february)(?![A-Za-zÀ-ÿ])/gi, 'فبراير'],
+  [/(?<![A-Za-zÀ-ÿ])(?:mars|march)(?![A-Za-zÀ-ÿ])/gi, 'مارس'],
+  [/(?<![A-Za-zÀ-ÿ])(?:avril|april)(?![A-Za-zÀ-ÿ])/gi, 'أبريل'],
+  [/(?<![A-Za-zÀ-ÿ])(?:mai|may)(?![A-Za-zÀ-ÿ])/gi, 'ماي'],
+  [/(?<![A-Za-zÀ-ÿ])(?:juin|june)(?![A-Za-zÀ-ÿ])/gi, 'يونيو'],
+  [/(?<![A-Za-zÀ-ÿ])(?:juillet|july)(?![A-Za-zÀ-ÿ])/gi, 'يوليوز'],
+  [/(?<![A-Za-zÀ-ÿ])(?:ao[ûu]t|august)(?![A-Za-zÀ-ÿ])/gi, 'غشت'],
+  [/(?<![A-Za-zÀ-ÿ])(?:septembre|september)(?![A-Za-zÀ-ÿ])/gi, 'شتنبر'],
+  [/(?<![A-Za-zÀ-ÿ])(?:octobre|october)(?![A-Za-zÀ-ÿ])/gi, 'أكتوبر'],
+  [/(?<![A-Za-zÀ-ÿ])(?:novembre|november)(?![A-Za-zÀ-ÿ])/gi, 'نونبر'],
+  [/(?<![A-Za-zÀ-ÿ])(?:d[ée]cembre|december)(?![A-Za-zÀ-ÿ])/gi, 'دجنبر'],
   [/(\d)\s*ml(?![A-Za-zÀ-ÿ])/gi, '$1مل'],
   [/(?<![A-Za-zÀ-ÿ])ml(?![A-Za-zÀ-ÿ])/gi, 'مل'],
   [/(?<![A-Za-zÀ-ÿ])kg(?![A-Za-zÀ-ÿ])/gi, 'كلغ'],
@@ -383,8 +404,23 @@ const GENERAL_FALLBACK_REPLIES: Record<
     `Dai dati di ${d.name} (${d.age}): peso ${d.weight}, poppate oggi ${d.feedsToday}, sonno ${d.sleepToday}. ${medSummary}. Prossimo vaccino: ${d.nextVaccine}.`,
 };
 
+const WHOLE_WORD_AR_KEYWORDS = new Set(['دم', 'رد']);
+
+function matchesKeyword(text: string, kw: string): boolean {
+  if (WHOLE_WORD_AR_KEYWORDS.has(kw)) {
+    const tokens = text.split(/[\s،,.;:!?؟()[\]{}"'«»\-/]+/).filter(Boolean);
+    if (kw === 'دم') {
+      return tokens.some((tok) => /^(?:و|ب|ف|ل)?(?:ال)?دم(?:و|ها|هم)?$/.test(tok));
+    }
+    if (kw === 'رد') {
+      return tokens.some((tok) => /^(?:و|ف)?(?:كي|ك|ي|ت|ن)?رد(?:و|ات)?$/.test(tok));
+    }
+  }
+  return text.includes(kw);
+}
+
 function includesAny(text: string, keywords: string[]): boolean {
-  return keywords.some((kw) => text.includes(kw));
+  return keywords.some((kw) => matchesKeyword(text, kw));
 }
 
 function buildRealMedicineAnswer(db: TifliDB, babyName: string, lang: AppLanguage, t: Translations): string {
@@ -422,7 +458,7 @@ function buildFullVaccineSentence(
     .map((v) => {
       const expectedDate = getVaccineExpectedDate(db.baby.birthDate, v);
       const diff = daysUntilDate(expectedDate);
-      return { v, diff };
+      return { v, diff, expectedDate };
     })
     .sort((a, b) => a.diff - b.diff)[0];
 
@@ -438,21 +474,22 @@ function buildFullVaccineSentence(
   const diff = nextVac.diff;
 
   if (lang === 'ar') {
-    const daysText =
-      diff > 0
-        ? `باقي ليه ${numberToDarijaWord(diff)} يوم`
-        : diff === 0
-          ? 'الموعد ديالو هو اليوم'
-          : `فات الوقت ديالو بـ ${numberToDarijaWord(Math.abs(diff))} يوم`;
+    const dObj = new Date(`${nextVac.expectedDate}T12:00:00`);
+    const dateShortAr = !Number.isNaN(dObj.getTime())
+      ? `${dObj.getDate()} ${t.common.months[dObj.getMonth()]}`
+      : nextVac.expectedDate;
+    const cleanName =
+      nextVac.v.id === 'vac-9m'
+        ? 'تلقيح تسع شهور ضد الحصبة'
+        : tv.name.replace(/\([^)]*\)/g, '').trim();
 
-    const childLabel = db.baby.gender === 'girl' ? `بنتك ${babyName}` : `ولدك ${babyName}`;
-    // Natural warm Darija sentence (never bare numbers like "9 - 18")
-    if (nextVac.v.id === 'vac-9m') {
-      return `${childLabel} التلقيح الجاي ديالو ديال تسع شهور، ${daysText}، و هو تلقيح مهم باش يحميه من الحصبة. ما تخافيش، غير شوية ديال السخونية و غادي يدوز.`;
+    if (diff > 0) {
+      return `التلقيح الجاي ديال ${babyName} نهار ${dateShortAr}، فالمركز الصحي. باقي ليه ${numberToDarijaWord(diff)} يوم، وهو ${cleanName}. ما تخافيش، غير شوية ديال السخونية وغادي يدوز.`;
     }
-    const cleanName = tv.name.replace(/\([^)]*\)/g, '').trim();
-    const cleanDetails = tv.details.replace(/\([^)]*\)/g, '').trim();
-    return `${childLabel} التلقيح الجاي ديالو هو ${cleanName}، ${daysText}، و هو ${cleanDetails}. ما تخافيش، غير شوية ديال السخونية و غادي يدوز.`;
+    if (diff === 0) {
+      return `التلقيح الجاي ديال ${babyName} هو اليوم نهار ${dateShortAr}، فالمركز الصحي، وهو ${cleanName}. ما تخافيش، غير شوية ديال السخونية وغادي يدوز.`;
+    }
+    return `التلقيح الجاي ديال ${babyName} كان نهار ${dateShortAr}، فالمركز الصحي، وفات الوقت ديالو بـ ${numberToDarijaWord(Math.abs(diff))} يوم، وهو ${cleanName}. تواصلي مع المركز الصحي باش تعاودي تقادّي الموعد.`;
   }
 
   const daysLabel = formatDaysRemainingLocalized(diff, lang);

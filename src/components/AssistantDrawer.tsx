@@ -707,7 +707,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
               <div>
                 <h3 className="text-sm font-bold text-slate-900">الصوت ديال المساعد</h3>
                 <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                  كيخدم مباشرة بصوت المتصفح (speechSynthesis) باللغة العربية ar-MA.
+                  كيقرا النص كامل بالدارجة الفصحى (ar-MA) بصوت واضح ودافئ، وكيتجاهل لغة المتصفح.
                 </p>
               </div>
 
