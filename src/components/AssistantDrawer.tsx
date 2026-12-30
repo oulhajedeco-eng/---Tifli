@@ -29,10 +29,12 @@ import {
   detectLanguageFromText,
   getSpeechRecognitionCtor,
   isHumanAudioSupported,
+  isPredominantlyArabic,
   SPEECH_RECOGNITION_LANGS,
   speakHuman,
   stopSpeaking,
   unlockAudioOnGesture,
+  type ArabicVariant,
   type SpeechRecognitionInstance,
 } from '../utils/speechHelper';
 
@@ -190,21 +192,26 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
     setTestingVoice(false);
   }, []);
 
-  const playReplyVoice = useCallback((id: string, text: string, lang: AppLanguage) => {
+  const playReplyVoice = useCallback((id: string, text: string, lang: AppLanguage, arabicVariant?: ArabicVariant) => {
     if (!audioSupported) return;
     unlockAudioOnGesture();
-    const targetLang: AppLanguage = /[\u0600-\u06FF]/.test(text)
+    const targetLang: AppLanguage = isPredominantlyArabic(text)
       ? 'ar'
       : detectLanguageFromText(text, lang);
-    speakHuman(text, targetLang, {
-      onStart: () => {
-        setSpeakingId(id);
+    void speakHuman(
+      text,
+      targetLang,
+      {
+        onStart: () => {
+          setSpeakingId(id);
+        },
+        onEnd: () => {
+          setSpeakingId((curr) => (curr === id ? null : curr));
+          if (id === 'voice-test') setTestingVoice(false);
+        },
       },
-      onEnd: () => {
-        setSpeakingId((curr) => (curr === id ? null : curr));
-        if (id === 'voice-test') setTestingVoice(false);
-      },
-    });
+      arabicVariant
+    );
   }, [audioSupported]);
 
   const handleTestVoice = () => {
@@ -298,7 +305,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
 
       // Strict rule: ONLY the question's language controls the reply and voice (ignore browser/Chrome language)
       const fallbackLang: AppLanguage = langMode === 'auto' ? 'ar' : langMode;
-      const nextLang: AppLanguage = /[\u0600-\u06FF]/.test(question)
+      const nextLang: AppLanguage = isPredominantlyArabic(question)
         ? 'ar'
         : detectLanguageFromText(question, fallbackLang);
       if (nextLang !== currentLang) {
@@ -331,12 +338,13 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
           source: result.source,
           sources: result.sources,
           lang: result.detectedLang,
+          arabicVariant: result.arabicVariant,
           timestamp: new Date().toISOString(),
         };
         setMessages((prev) => [...prev, replyMsg]);
 
         if (voiceEnabled) {
-          playReplyVoice(replyMsg.id, result.answer, result.detectedLang);
+          playReplyVoice(replyMsg.id, result.answer, result.detectedLang, result.arabicVariant);
         }
       } catch (err) {
         const errorText = err instanceof Error ? err.message : aiT.assistant.errGeneric;
@@ -855,7 +863,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
                                 if (isThisSpeaking) {
                                   silenceAll();
                                 } else {
-                                  playReplyVoice(msg.id, msg.text, msg.lang || currentLang);
+                                  playReplyVoice(msg.id, msg.text, msg.lang || currentLang, msg.arabicVariant);
                                 }
                               }}
                               className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg transition cursor-pointer ${

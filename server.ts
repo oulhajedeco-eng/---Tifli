@@ -38,8 +38,51 @@ const URGENT_PHRASES: Record<string, string> = {
 interface AskRequestBody {
   question?: unknown;
   userLang?: unknown;
+  arabicVariant?: unknown;
   babyData?: unknown;
   history?: unknown;
+}
+
+type ArabicVariant = 'darija' | 'msa';
+
+const DARIJA_MARKERS_SERVER = [
+  'ديال', 'شنو', 'شحال', 'إمتى', 'امتى', 'علاش', 'كيفاش', 'واش', 'دابا', 'بزاف',
+  'شوية', 'مزيان', 'ماشي', 'باقي', 'غادي', 'بغيت', 'بغيتي', 'خصو', 'خاصو', 'خاصني',
+  'ندير', 'نعطيه', 'نعطي', 'كاين', 'ماكاينش', 'فين', 'شكون', 'واخا', 'عفاك', 'اللي',
+  'فاش', 'حيت', 'غير', 'ولدك', 'بنتك', 'ولدي', 'بنتي', 'تخافيش', 'لباس', 'لاباس',
+  'الجاي', 'فالمركز', 'تعطاش', 'مازال', 'كيبكي', 'كيتنفس', 'كيتقيأ', 'البارح', 'كيدير',
+  'هادي', 'هاد', 'ديالو', 'ديالها', 'ديالنا', 'معايا', 'قولي', 'سول', 'سولتك',
+];
+
+const MSA_MARKERS_SERVER = [
+  'ما هو', 'ما هي', 'متى', 'كم', 'كيف', 'لماذا', 'هل', 'أين', 'من فضلك',
+  'الذي', 'التي', 'يجب', 'يمكن', 'أريد', 'اللقاح', 'القادم', 'المقبل',
+  'الموعد', 'الرضاعة', 'الحمى', 'طفلي', 'الرضيع', 'الدواء', 'أمس', 'ينبغي',
+  'تطعيم', 'مطعوم', 'سوف', 'ليس', 'هذه', 'هذا', 'لدي', 'بخصوص', 'ماذا',
+  'أعطيه', 'يتناول', 'يأخذ', 'المركز الصحي', 'ما عدد', 'ما وزن',
+];
+
+function detectArabicVariantServer(text: string): ArabicVariant {
+  const raw = text.trim();
+  if (!raw) return 'darija';
+  const tokens = raw.split(/[\s،,.;:!?؟()[\]{}"'«»\-/]+/).filter(Boolean);
+  let darijaScore = 0;
+  let msaScore = 0;
+  for (const marker of DARIJA_MARKERS_SERVER) {
+    if (marker.includes(' ')) {
+      if (raw.includes(marker)) darijaScore += 2;
+    } else if (tokens.includes(marker)) {
+      darijaScore += 2;
+    }
+  }
+  for (const marker of MSA_MARKERS_SERVER) {
+    if (marker.includes(' ')) {
+      if (raw.includes(marker)) msaScore += 2;
+    } else if (tokens.includes(marker)) {
+      msaScore += 2;
+    }
+  }
+  return msaScore > darijaScore ? 'msa' : 'darija';
 }
 
 interface HistoryTurn {
@@ -52,9 +95,16 @@ interface CitationSource {
   title?: string;
 }
 
+function isPredominantlyArabicServer(text: string): boolean {
+  const arCount = (text.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinCount = (text.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+  if (arCount === 0) return false;
+  return arCount / (arCount + latinCount) >= 0.35;
+}
+
 function detectServerLang(text: string, fallback: string): string {
   const raw = text.trim();
-  if (/[\u0600-\u06FF]/.test(raw)) return 'ar';
+  if (isPredominantlyArabicServer(raw)) return 'ar';
   if (/[\u2D30-\u2D7F]/.test(raw)) return 'tzm';
   const lower = ` ${raw.toLowerCase()} `;
   if (/(?<![A-Za-zÀ-ÿ])(bonjour|salut|comment|est-ce que|est-ce|merci|bébé|bebe|combien|poids|vaccin|médicament|medicament|fièvre|fievre|manger|dormi|dormir|couche|biberon|quel|quelle|pourquoi)(?![A-Za-zÀ-ÿ])/.test(lower)) return 'fr';
@@ -135,16 +185,20 @@ function sanitizeBabyData(raw: unknown): Record<string, string> {
   return clean;
 }
 
-function buildAbsoluteLanguageRule(userLang: string): string {
+function buildAbsoluteLanguageRule(userLang: string, arabicVariant: ArabicVariant = 'darija'): string {
   const label =
     userLang === 'ar'
-      ? 'Darija (الدارجة المغربية النقية)'
-      : LANG_NAMES[userLang] || 'Darija (الدارجة المغربية النقية)';
+      ? arabicVariant === 'msa'
+        ? 'Modern Standard Arabic (العربية الفصحى النقية 100%)'
+        : 'Moroccan Darija (الدارجة المغربية النقية 100%)'
+      : LANG_NAMES[userLang] || 'Moroccan Darija (الدارجة المغربية النقية 100%)';
   return [
-    `ABSOLUTE RULE: Answer ONLY in the language of the user's last message. If Darija, use ONLY Darija. ZERO French words. If French, use ONLY French.`,
-    `IGNORE browser language, IGNORE system language, IGNORE Chrome/Windows/phone language. Apply on desktop AND mobile.`,
+    `ABSOLUTE GOLDEN RULE: Answer 100% in the exact language of the user's last question. NEVER mix languages.`,
+    `IGNORE browser language, IGNORE system language, IGNORE Chrome/Windows/phone language. Apply identically on desktop AND mobile.`,
     userLang === 'ar'
-      ? `Target: ${label}. NEVER use French words like: médicament, vaccin, biberon, température, fièvre, dormir. ALWAYS use: دوا، تلقيح، رضعة، حرارة، سخونية، نعاس.`
+      ? arabicVariant === 'msa'
+        ? `Target: ${label}. Write 100% clear, warm Modern Standard Arabic (الفصحى). ZERO Moroccan Darija words (never ديال/شنو/شحال/دابا/واش). ZERO French words or French month names.`
+        : `Target: ${label}. Write 100% pure Moroccan Darija. ZERO French words (never médicament, vaccin, biberon, température, fièvre, dormir, janvier). ALWAYS use: دوا، تلقيح، رضعة، حرارة، سخونية، نعاس، يناير.`
       : `Target: ${label}. Reply 100% in ${label} with ZERO words in any other language.`,
   ].join(' ');
 }
@@ -265,10 +319,10 @@ function sanitizeHistory(raw: unknown, detectedLang: string): HistoryTurn[] {
 
     // Prevent mismatched-language history from leaking into replies
     if (detectedLang === 'ar') {
-      const hasArabic = /[\u0600-\u06FF]/.test(text);
+      const hasArabic = isPredominantlyArabicServer(text);
       const hasMixedFrench = /(?<![A-Za-zÀ-ÿ])(médicament|medicament|pas encore|donné|biberon|vaccin|poids|sommeil|couche)(?![A-Za-zÀ-ÿ])/i.test(text);
       if (!hasArabic || hasMixedFrench) continue;
-    } else if (/[\u0600-\u06FF]/.test(text)) {
+    } else if (isPredominantlyArabicServer(text)) {
       continue;
     }
 
@@ -277,10 +331,19 @@ function sanitizeHistory(raw: unknown, detectedLang: string): HistoryTurn[] {
   return turns;
 }
 
-function buildSystemInstruction(userLang: string, babyData: Record<string, string>): string {
-  const langName = LANG_NAMES[userLang] || LANG_NAMES.ar;
+function buildSystemInstruction(
+  userLang: string,
+  babyData: Record<string, string>,
+  arabicVariant: ArabicVariant = 'darija'
+): string {
+  const langName =
+    userLang === 'ar'
+      ? arabicVariant === 'msa'
+        ? 'Modern Standard Arabic (العربية الفصحى)'
+        : LANG_NAMES.ar
+      : LANG_NAMES[userLang] || LANG_NAMES.ar;
   const urgentPhrase = URGENT_PHRASES[userLang] || URGENT_PHRASES.ar;
-  const absoluteRule = buildAbsoluteLanguageRule(userLang);
+  const absoluteRule = buildAbsoluteLanguageRule(userLang, arabicVariant);
 
   const lines = [
     absoluteRule,
@@ -288,15 +351,22 @@ function buildSystemInstruction(userLang: string, babyData: Record<string, strin
     `Target language for this reply (based ONLY on the user's question): ${langName}.`,
     `Even if web search results, HTTP headers, or the user's computer/browser locale are in French or another language, IGNORE their language and write 100% in ${langName}.`,
     userLang === 'ar'
-      ? [
-          `Style rules for Moroccan Darija (الدارجة المغربية الفصحى النقية):`,
-          `- Speak clean, warm, everyday home Moroccan Darija that any Moroccan mother understands immediately.`,
-          `- Speak calmly and gently like a caring Moroccan doctor reassuring a mother, sentence by sentence.`,
-          `- Use simple warm Moroccan words ONLY: ولدك، بنتك، دوا، تلقيح، رضعة، حرارة، سخونية، نعاس، الطبيب، الحليب.`,
-          `- NEVER use stiff news-broadcast classical Arabic, NEVER use rough street slang, and NEVER insert French words or French month names (never janvier/février/mars — always يناير/فبراير/مارس).`,
-          `- Keep sentences short with clear natural pauses (commas and periods) so the mother understands and feels comforted.`,
-          `- When answering with a date or schedule, always write a full warm sentence in Darija. Example: "التلقيح الجاي ديال آدم نهار 15 يناير، فالمركز الصحي. ما تخافيش، غير شوية ديال السخونية وغادي يدوز."`,
-        ].join('\n')
+      ? arabicVariant === 'msa'
+        ? [
+            `Style rules for Modern Standard Arabic (العربية الفصحى 100%):`,
+            `- Write warm, simple, clear Modern Standard Arabic understood by every parent.`,
+            `- ZERO Moroccan Darija words and ZERO French words or French month names.`,
+            `- When answering with a date or schedule, write a full warm sentence: "موعد اللقاح القادم لآدم هو يوم 15 يناير في المركز الصحي. لا تقلقي، قد تظهر حرارة خفيفة وتزول بسرعة."`,
+          ].join('\n')
+        : [
+            `Style rules for Moroccan Darija (الدارجة المغربية الفصحى النقية):`,
+            `- Speak clean, warm, everyday home Moroccan Darija that any Moroccan mother understands immediately.`,
+            `- Speak calmly and gently like a caring Moroccan doctor reassuring a mother, sentence by sentence.`,
+            `- Use simple warm Moroccan words ONLY: ولدك، بنتك، دوا، تلقيح، رضعة، حرارة، سخونية، نعاس، الطبيب، الحليب.`,
+            `- NEVER use stiff news-broadcast classical Arabic, NEVER use rough street slang, and NEVER insert French words or French month names (never janvier/février/mars — always يناير/فبراير/مارس).`,
+            `- Keep sentences short with clear natural pauses (commas and periods) so the mother understands and feels comforted.`,
+            `- When answering with a date or schedule, always write a full warm sentence in Darija. Example: "التلقيح الجاي ديال آدم نهار 15 يناير، فالمركز الصحي. ما تخافيش، غير شوية ديال السخونية وغادي يدوز."`,
+          ].join('\n')
       : `Speak calmly, warmly, and reassuringly in short clear sentences with natural pauses.`,
     `Always write complete, natural, full sentences (NEVER reply with bare numbers like "9 - 18", NEVER output markdown tables). Plain text only, NO markdown bullets, NO asterisks, NO code blocks, NO parenthetical codes like (RR1).`,
     `Keep answers concise and clear (2 to 4 short sentences max) and read the full details smoothly.`,
@@ -448,8 +518,14 @@ async function startServer() {
 
     const rawLang = typeof body.userLang === 'string' ? body.userLang : 'ar';
     const baseLang = ALLOWED_LANGS.has(rawLang) ? rawLang : 'ar';
-    // Strict rule: any Arabic character forces Darija ('ar') ONLY
-    const detectedLang = /[\u0600-\u06FF]/.test(question) ? 'ar' : detectServerLang(question, baseLang);
+    // Strict rule: Arabic script stays in Arabic (distinguishing Darija vs MSA); otherwise detect from question
+    const detectedLang = isPredominantlyArabicServer(question) ? 'ar' : detectServerLang(question, baseLang);
+    const arabicVariant: ArabicVariant | undefined =
+      detectedLang === 'ar'
+        ? body.arabicVariant === 'msa' || body.arabicVariant === 'darija'
+          ? body.arabicVariant
+          : detectArabicVariantServer(question)
+        : undefined;
     const babyData = sanitizeBabyData(body.babyData);
     const history = sanitizeHistory(body.history, detectedLang);
 
@@ -462,7 +538,7 @@ async function startServer() {
       return;
     }
 
-    const systemInstruction = buildSystemInstruction(detectedLang, babyData);
+    const systemInstruction = buildSystemInstruction(detectedLang, babyData, arabicVariant);
     const historyText =
       history.length > 0
         ? `Previous context:\n${history
@@ -470,13 +546,16 @@ async function startServer() {
             .join('\n')}\n\n`
         : '';
 
-    const absoluteRule = buildAbsoluteLanguageRule(detectedLang);
+    const absoluteRule = buildAbsoluteLanguageRule(detectedLang, arabicVariant);
     const fullInput = `${absoluteRule}\n\n${historyText}Question: ${question}\n\n${absoluteRule}`;
 
     try {
       const { answer: rawAnswer, sources } = await callGeminiWithRetry(ai, fullInput, systemInstruction);
-      const answer = detectedLang === 'ar' ? sanitizeDarijaOutput(rawAnswer) : rawAnswer;
-      res.json({ answer, source: 'gemini', detectedLang, sources });
+      const answer =
+        detectedLang === 'ar' && arabicVariant === 'darija'
+          ? sanitizeDarijaOutput(rawAnswer)
+          : rawAnswer;
+      res.json({ answer, source: 'gemini', detectedLang, arabicVariant, sources });
     } catch (err) {
       const status = getHttpStatusFromError(err);
       const rawMessage = err instanceof Error ? err.message : 'Unexpected server error.';
@@ -496,7 +575,7 @@ async function startServer() {
       return;
     }
 
-    const body = (req.body ?? {}) as { text?: unknown; lang?: unknown };
+    const body = (req.body ?? {}) as { text?: unknown; lang?: unknown; speechLocale?: unknown };
     const text = sanitizeText(body.text, 1200);
     if (!text) {
       res.json({ ok: false });
@@ -504,7 +583,27 @@ async function startServer() {
     }
 
     const rawLang = typeof body.lang === 'string' && ALLOWED_LANGS.has(body.lang) ? body.lang : 'ar';
-    const lang = /[\u0600-\u06FF]/.test(text) ? 'ar' : detectServerLang(text, rawLang);
+    const lang = isPredominantlyArabicServer(text) ? 'ar' : detectServerLang(text, rawLang);
+    const requestedLocale = typeof body.speechLocale === 'string' ? body.speechLocale.trim() : '';
+    const speechLocale =
+      lang === 'ar'
+        ? requestedLocale === 'ar'
+          ? 'ar'
+          : 'ar-MA'
+        : lang;
+
+    // ElevenLabs eleven_multilingual_v2 supports ISO 639-1 language_code (ar, fr, en, es, nl, de, it)
+    const elevenLangCodeMap: Record<string, string> = {
+      ar: 'ar',
+      tzm: 'ar',
+      fr: 'fr',
+      en: 'en',
+      es: 'es',
+      nl: 'nl',
+      de: 'de',
+      it: 'it',
+    };
+    const languageCode = elevenLangCodeMap[lang] || 'ar';
 
     const voiceMap: Record<string, string> = {
       ar: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
@@ -530,6 +629,7 @@ async function startServer() {
           body: JSON.stringify({
             text,
             model_id: 'eleven_multilingual_v2',
+            language_code: languageCode,
             voice_settings: {
               stability: 0.45,
               similarity_boost: 0.75,
@@ -546,7 +646,14 @@ async function startServer() {
       if (elRes.ok) {
         const buf = Buffer.from(await elRes.arrayBuffer());
         if (buf.length > 0) {
-          res.json({ ok: true, audioBase64: buf.toString('base64'), mimeType: 'audio/mpeg', lang });
+          res.json({
+            ok: true,
+            audioBase64: buf.toString('base64'),
+            mimeType: 'audio/mpeg',
+            lang,
+            speechLocale,
+            languageCode,
+          });
           return;
         }
       }
@@ -554,7 +661,7 @@ async function startServer() {
       // Fall back quietly to browser speechSynthesis
     }
 
-    res.json({ ok: false });
+    res.json({ ok: false, speechLocale, languageCode });
   });
 
   app.post('/api/transcribe-audio', express.json({ limit: '12mb' }), async (req: Request, res: Response) => {

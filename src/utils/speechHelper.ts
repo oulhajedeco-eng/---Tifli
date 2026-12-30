@@ -48,12 +48,20 @@ const LANG_PATTERNS: Array<{ lang: AppLanguage; regex: RegExp }> = [
   },
 ];
 
+export function isPredominantlyArabic(text: string): boolean {
+  const arCount = (text.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinCount = (text.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+  if (arCount === 0) return false;
+  return arCount / (arCount + latinCount) >= 0.35;
+}
+
 export function detectLanguageFromText(text: string, fallback: AppLanguage = 'ar'): AppLanguage {
   const raw = text.trim();
   if (!raw) return fallback;
 
-  // STRICT RULE 1: Any Arabic letter -> Moroccan Darija ONLY
-  if (/[\u0600-\u06FF]/.test(raw)) {
+  // STRICT RULE 1: Predominantly Arabic script -> Moroccan Darija / Arabic
+  // (Allows French/English questions containing an Arabic baby name like "آدم")
+  if (isPredominantlyArabic(raw)) {
     return 'ar';
   }
 
@@ -75,6 +83,66 @@ export function detectLanguageFromText(text: string, fallback: AppLanguage = 'ar
   }
 
   return fallback;
+}
+
+export type ArabicVariant = 'darija' | 'msa';
+
+const DARIJA_VARIANT_MARKERS = [
+  'ديال', 'شنو', 'شحال', 'إمتى', 'امتى', 'علاش', 'كيفاش', 'واش', 'دابا', 'بزاف',
+  'شوية', 'مزيان', 'ماشي', 'باقي', 'غادي', 'بغيت', 'بغيتي', 'خصو', 'خاصو', 'خاصني',
+  'ندير', 'نعطيه', 'نعطي', 'كاين', 'ماكاينش', 'فين', 'شكون', 'واخا', 'عفاك', 'اللي',
+  'فاش', 'حيت', 'غير', 'ولدك', 'بنتك', 'ولدي', 'بنتي', 'تخافيش', 'لباس', 'لاباس',
+  'الجاي', 'فالمركز', 'تعطاش', 'مازال', 'كيبكي', 'كيتنفس', 'كيتقيأ', 'البارح', 'كيدير',
+  'هادي', 'هاد', 'ديالو', 'ديالها', 'ديالنا', 'معايا', 'قولي', 'سول', 'سولتك',
+];
+
+const MSA_VARIANT_MARKERS = [
+  'ما هو', 'ما هي', 'متى', 'كم', 'كيف', 'لماذا', 'هل', 'أين', 'من فضلك',
+  'الذي', 'التي', 'يجب', 'يمكن', 'أريد', 'اللقاح', 'القادم', 'المقبل',
+  'الموعد', 'الرضاعة', 'الحمى', 'طفلي', 'الرضيع', 'الدواء', 'أمس', 'ينبغي',
+  'تطعيم', 'مطعوم', 'سوف', 'ليس', 'هذه', 'هذا', 'لدي', 'بخصوص', 'ماذا',
+  'أعطيه', 'يتناول', 'يأخذ', 'المركز الصحي', 'ما عدد', 'ما وزن',
+];
+
+export function detectArabicVariant(text: string): ArabicVariant {
+  const raw = text.trim();
+  if (!raw) return 'darija';
+
+  const tokens = raw.split(/[\s،,.;:!?؟()[\]{}"'«»\-/]+/).filter(Boolean);
+  let darijaScore = 0;
+  let msaScore = 0;
+
+  for (const marker of DARIJA_VARIANT_MARKERS) {
+    if (marker.includes(' ')) {
+      if (raw.includes(marker)) darijaScore += 2;
+    } else if (tokens.includes(marker)) {
+      darijaScore += 2;
+    }
+  }
+
+  for (const marker of MSA_VARIANT_MARKERS) {
+    if (marker.includes(' ')) {
+      if (raw.includes(marker)) msaScore += 2;
+    } else if (tokens.includes(marker)) {
+      msaScore += 2;
+    }
+  }
+
+  if (msaScore > darijaScore) return 'msa';
+  return 'darija';
+}
+
+export function resolveSpeechLocale(
+  lang: AppLanguage,
+  text: string,
+  arabicVariant?: ArabicVariant
+): string {
+  if (lang === 'ar' || isPredominantlyArabic(text)) {
+    const variant = arabicVariant ?? detectArabicVariant(text);
+    return variant === 'msa' ? 'ar' : 'ar-MA';
+  }
+  if (lang === 'tzm') return 'ar-MA';
+  return lang;
 }
 
 const DARIJA_ONES = [
@@ -209,36 +277,115 @@ const SPEECH_FRENCH_TO_DARIJA: Array<[RegExp, string]> = [
   [/(?<![A-Za-zÀ-ÿ])trente(?![A-Za-zÀ-ÿ])/gi, 'تلاتين'],
 ];
 
-function convertUnder1000(n: number): string {
-  if (n < 0) return convertUnder1000(Math.abs(n));
-  if (n < 20) return DARIJA_NUM_0_19[n] || String(n);
+const MSA_ONES = [
+  'صفر',
+  'واحد',
+  'اثنان',
+  'ثلاثة',
+  'أربعة',
+  'خمسة',
+  'ستة',
+  'سبعة',
+  'ثمانية',
+  'تسعة',
+];
+
+const MSA_NUM_0_19: string[] = [
+  'صفر',
+  'واحد',
+  'اثنان',
+  'ثلاثة',
+  'أربعة',
+  'خمسة',
+  'ستة',
+  'سبعة',
+  'ثمانية',
+  'تسعة',
+  'عشرة',
+  'أحد عشر',
+  'اثنا عشر',
+  'ثلاثة عشر',
+  'أربعة عشر',
+  'خمسة عشر',
+  'ستة عشر',
+  'سبعة عشر',
+  'ثمانية عشر',
+  'تسعة عشر',
+];
+
+const MSA_TENS: Record<number, string> = {
+  20: 'عشرون',
+  30: 'ثلاثون',
+  40: 'أربعون',
+  50: 'خمسون',
+  60: 'ستون',
+  70: 'سبعون',
+  80: 'ثمانون',
+  90: 'تسعون',
+};
+
+const MSA_HUNDREDS: Record<number, string> = {
+  1: 'مائة',
+  2: 'مائتان',
+  3: 'ثلاثمائة',
+  4: 'أربعمائة',
+  5: 'خمسمائة',
+  6: 'ستمائة',
+  7: 'سبعمائة',
+  8: 'ثمانمائة',
+  9: 'تسعمائة',
+};
+
+const MSA_THOUSANDS: Record<number, string> = {
+  1: 'ألف',
+  2: 'ألفان',
+  3: 'ثلاثة آلاف',
+  4: 'أربعة آلاف',
+  5: 'خمسة آلاف',
+  6: 'ستة آلاف',
+  7: 'سبعة آلاف',
+  8: 'ثمانية آلاف',
+  9: 'تسعة آلاف',
+};
+
+function convertUnder1000(n: number, variant: ArabicVariant = 'darija'): string {
+  if (n < 0) return convertUnder1000(Math.abs(n), variant);
+  const nums = variant === 'msa' ? MSA_NUM_0_19 : DARIJA_NUM_0_19;
+  const onesArr = variant === 'msa' ? MSA_ONES : DARIJA_ONES;
+  const tensMap = variant === 'msa' ? MSA_TENS : DARIJA_TENS;
+  const hundredsMap = variant === 'msa' ? MSA_HUNDREDS : DARIJA_HUNDREDS;
+  const hundredWord = variant === 'msa' ? 'مائة' : 'مية';
+
+  if (n < 20) return nums[n] || String(n);
   if (n < 100) {
     const tens = Math.floor(n / 10) * 10;
     const ones = n % 10;
-    if (ones === 0) return DARIJA_TENS[tens] || String(n);
-    return `${DARIJA_ONES[ones]} و${DARIJA_TENS[tens]}`;
+    if (ones === 0) return tensMap[tens] || String(n);
+    return `${onesArr[ones]} و${tensMap[tens]}`;
   }
   const hundreds = Math.floor(n / 100);
   const rest = n % 100;
-  const hWord = DARIJA_HUNDREDS[hundreds] || `${DARIJA_ONES[hundreds]} مية`;
+  const hWord = hundredsMap[hundreds] || `${onesArr[hundreds]} ${hundredWord}`;
   if (rest === 0) return hWord;
-  return `${hWord} و${convertUnder1000(rest)}`;
+  return `${hWord} و${convertUnder1000(rest, variant)}`;
 }
 
-export function numberToDarijaWord(n: number): string {
+export function numberToDarijaWord(n: number, variant: ArabicVariant = 'darija'): string {
   if (!Number.isFinite(n)) return '';
   const rounded = Math.round(Math.abs(n));
-  if (rounded < 1000) return convertUnder1000(rounded);
+  if (rounded < 1000) return convertUnder1000(rounded, variant);
+  const thousandsMap = variant === 'msa' ? MSA_THOUSANDS : DARIJA_THOUSANDS;
+  const onesArr = variant === 'msa' ? MSA_ONES : DARIJA_ONES;
   if (rounded < 10000) {
     const thousands = Math.floor(rounded / 1000);
     const rest = rounded % 1000;
-    const thWord = DARIJA_THOUSANDS[thousands] || `${convertUnder1000(thousands)} آلاف`;
+    const thWord = thousandsMap[thousands] || `${convertUnder1000(thousands, variant)} آلاف`;
     if (rest === 0) return thWord;
-    return `${thWord} و${convertUnder1000(rest)}`;
+    return `${thWord} و${convertUnder1000(rest, variant)}`;
   }
   return String(rounded)
     .split('')
-    .map((d) => DARIJA_ONES[Number(d)] || d)
+    .map((d) => onesArr[Number(d)] || d)
     .join(' ');
 }
 
@@ -248,7 +395,9 @@ function normalizeDigitsToLatin(text: string): string {
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
 }
 
-function normalizeArabicForHumanSpeech(text: string): string {
+function normalizeArabicForHumanSpeech(text: string, variant: ArabicVariant = 'darija'): string {
+  const numWord = (n: number) => numberToDarijaWord(n, variant);
+  const dayPrefix = variant === 'msa' ? 'يوم' : 'نهار';
   let out = normalizeDigitsToLatin(text);
 
   // Strip parenthetical codes like (RR1), (RR2), (BCG), (DTC), (HBV), (Polio)
@@ -256,7 +405,7 @@ function normalizeArabicForHumanSpeech(text: string): string {
   // Remove standalone parentheses characters while keeping their inner Arabic text
   out = out.replace(/[()（）]/g, ' ');
 
-  // Remove standalone medical abbreviations that break natural Darija reading
+  // Remove standalone medical abbreviations that break natural Arabic reading
   out = out.replace(/(?<![A-Za-zÀ-ÿ])(?:RR1|RR2|BCG|DTC|HBV|VPI|Hib|Rota|Pneumo|Polio)(?![A-Za-zÀ-ÿ])/gi, ' ');
 
   // Translate any French or English month names into Arabic
@@ -264,7 +413,7 @@ function normalizeArabicForHumanSpeech(text: string): string {
     out = out.replace(pattern, replacement);
   }
 
-  // Translate any leaked French/English words into Darija
+  // Translate any leaked French/English words into Arabic/Darija
   for (const [pattern, replacement] of SPEECH_FRENCH_TO_DARIJA) {
     out = out.replace(pattern, replacement);
   }
@@ -275,48 +424,47 @@ function normalizeArabicForHumanSpeech(text: string): string {
     const month = Number(mStr);
     const day = Number(dStr);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `نهار ${numberToDarijaWord(day)} ${ARABIC_MONTHS[month - 1]} ${numberToDarijaWord(year)}`;
+      return `${dayPrefix} ${numWord(day)} ${ARABIC_MONTHS[month - 1]} ${numWord(year)}`;
     }
-    return `${numberToDarijaWord(day)} ${numberToDarijaWord(month)} ${numberToDarijaWord(year)}`;
+    return `${numWord(day)} ${numWord(month)} ${numWord(year)}`;
   });
 
   // Convert slash dates: 15/01/2027 or 15/01
-  out = out.replace(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g, (match, aStr: string, bStr: string, yStr?: string) => {
+  out = out.replace(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g, (_match, aStr: string, bStr: string, yStr?: string) => {
     const a = Number(aStr);
     const b = Number(bStr);
     if (yStr) {
       const year = yStr.length === 2 ? 2000 + Number(yStr) : Number(yStr);
       if (b >= 1 && b <= 12 && a >= 1 && a <= 31) {
-        return `نهار ${numberToDarijaWord(a)} ${ARABIC_MONTHS[b - 1]} ${numberToDarijaWord(year)}`;
+        return `${dayPrefix} ${numWord(a)} ${ARABIC_MONTHS[b - 1]} ${numWord(year)}`;
       }
     }
-    // Keep feed ratios like 2/8 as "جوج من تمنية" unless clearly a valid date (month 1..12 and day > 8 or leading zero)
     if (b >= 1 && b <= 12 && a >= 1 && a <= 31 && (aStr.length === 2 || bStr.length === 2 || a > 12)) {
-      return `نهار ${numberToDarijaWord(a)} ${ARABIC_MONTHS[b - 1]}`;
+      return `${dayPrefix} ${numWord(a)} ${ARABIC_MONTHS[b - 1]}`;
     }
-    return `${numberToDarijaWord(a)} من ${numberToDarijaWord(b)}`;
+    return `${numWord(a)} من ${numWord(b)}`;
   });
 
   // Convert clock times: 09:30 -> الساعة تسعود وتلاتين دقيقة
   out = out.replace(/\b(\d{1,2}):(\d{2})\b/g, (_m, hStr: string, minStr: string) => {
     const h = Number(hStr);
     const min = Number(minStr);
-    if (h > 23 || min > 59) return `${numberToDarijaWord(h)} و${numberToDarijaWord(min)}`;
-    if (min === 0) return `الساعة ${numberToDarijaWord(h)}`;
-    return `الساعة ${numberToDarijaWord(h)} و${numberToDarijaWord(min)} دقيقة`;
+    if (h > 23 || min > 59) return `${numWord(h)} و${numWord(min)}`;
+    if (min === 0) return `الساعة ${numWord(h)}`;
+    return `الساعة ${numWord(h)} و${numWord(min)} دقيقة`;
   });
 
   // Convert temperature: 38.5°C / 38,5°C / 38.5°
   out = out.replace(/(\d+)[.,](\d+)\s*°\s*[CF]?/gi, (_m, whole: string, frac: string) => {
-    return `${numberToDarijaWord(Number(whole))} فاصلة ${numberToDarijaWord(Number(frac))} درجة`;
+    return `${numWord(Number(whole))} فاصلة ${numWord(Number(frac))} درجة`;
   });
   out = out.replace(/(\d+)\s*°\s*[CF]?/gi, (_m, whole: string) => {
-    return `${numberToDarijaWord(Number(whole))} درجة`;
+    return `${numWord(Number(whole))} درجة`;
   });
 
   // Convert generic fractions like "2 / 8" -> "جوج من تمنية"
   out = out.replace(/(\d+)\s*\/\s*(\d+)/g, (_m, a: string, b: string) => {
-    return `${numberToDarijaWord(Number(a))} من ${numberToDarijaWord(Number(b))}`;
+    return `${numWord(Number(a))} من ${numWord(Number(b))}`;
   });
 
   // Smooth units (Arabic and Latin forms)
@@ -330,11 +478,11 @@ function normalizeArabicForHumanSpeech(text: string): string {
 
   // Replace decimal points/commas between digits with "فاصلة"
   out = out.replace(/(\d+)[.,](\d+)/g, (_m, whole: string, frac: string) => {
-    return `${numberToDarijaWord(Number(whole))} فاصلة ${numberToDarijaWord(Number(frac))}`;
+    return `${numWord(Number(whole))} فاصلة ${numWord(Number(frac))}`;
   });
 
-  // Convert ALL remaining numbers (0..9999+) to Moroccan Darija Arabic words
-  out = out.replace(/\d+/g, (numStr: string) => numberToDarijaWord(Number(numStr)));
+  // Convert ALL remaining numbers (0..9999+) to Arabic/Darija words
+  out = out.replace(/\d+/g, (numStr: string) => numWord(Number(numStr)));
 
   // Convert markdown table dividers & structural separators into smooth pauses
   out = out
@@ -345,22 +493,28 @@ function normalizeArabicForHumanSpeech(text: string): string {
   return out;
 }
 
-export function cleanTextForSpeech(text: string, lang: AppLanguage = 'ar'): string {
+export function cleanTextForSpeech(
+  text: string,
+  lang: AppLanguage = 'ar',
+  arabicVariant?: ArabicVariant
+): string {
   let clean = text
     // Strip all emojis, pictographs, variation selectors
     .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu, ' ')
     // Strip markdown symbols (*, #, _, `, ~, <, >, [, ])
     .replace(/[*#_`~<>[\]]+/g, ' ');
 
-  if (lang === 'ar' || lang === 'tzm' || /[\u0600-\u06FF]/.test(clean)) {
-    clean = normalizeArabicForHumanSpeech(clean);
+  if (lang === 'ar' || lang === 'tzm' || isPredominantlyArabic(clean)) {
+    const resolvedVariant = arabicVariant ?? detectArabicVariant(clean);
+    clean = normalizeArabicForHumanSpeech(clean, resolvedVariant);
   } else {
-    // Keep full text for non-Arabic languages; remove (RR1)-style codes & bare parens
+    // Keep full text for French/English/other languages; remove (RR1)-style codes & bare parens
     clean = clean.replace(/\([A-Z]{2,}[0-9]*\)/g, ' ').replace(/[()]/g, ' ');
   }
 
   return clean
     .replace(/نهار\s+نهار/g, 'نهار')
+    .replace(/يوم\s+يوم/g, 'يوم')
     .replace(/الساعة[\s،,]+الساعة/g, 'الساعة')
     .replace(/(?:[،,]\s*){2,}/g, '، ')
     .replace(/\s+([،.,!؟?])/g, '$1')
@@ -531,13 +685,14 @@ const ARABIC_FEMALE_NAME_RE = /laila|hoda|salma|zariyah|fatima|amira|amina|nour|
 
 function selectBrowserVoice(
   voices: SpeechSynthesisVoice[],
-  lang: AppLanguage
+  lang: AppLanguage,
+  speechLocale?: string
 ): SpeechSynthesisVoice | null {
   if (voices.length === 0) return null;
 
   const normLang = (v: SpeechSynthesisVoice) => (v.lang || '').replace('_', '-').toLowerCase();
 
-  if (lang === 'ar' || lang === 'tzm') {
+  if (lang === 'ar' || lang === 'tzm' || speechLocale === 'ar-MA' || speechLocale === 'ar') {
     const arVoices = voices.filter(
       (v) => normLang(v).startsWith('ar') || ARABIC_VOICE_NAME_RE.test(v.name || '')
     );
@@ -545,6 +700,12 @@ function selectBrowserVoice(
 
     const pickPreferred = (list: SpeechSynthesisVoice[]) =>
       list.find((v) => ARABIC_FEMALE_NAME_RE.test(v.name || '')) || list[0];
+
+    if (speechLocale === 'ar') {
+      const msaVoices = arVoices.filter((v) => /^ar-(sa|001|eg|ae|jo|kw|qa)$/.test(normLang(v)) || normLang(v) === 'ar');
+      if (msaVoices.length > 0) return pickPreferred(msaVoices);
+      return pickPreferred(arVoices);
+    }
 
     const maVoices = arVoices.filter((v) => normLang(v) === 'ar-ma');
     if (maVoices.length > 0) return pickPreferred(maVoices);
@@ -623,6 +784,7 @@ interface SpeakCallbacks {
 async function speakWithBrowser(
   cleanedText: string,
   effectiveLang: AppLanguage,
+  speechLocale: string,
   token: number,
   callbacks?: SpeakCallbacks
 ): Promise<boolean> {
@@ -635,10 +797,20 @@ async function speakWithBrowser(
     const voices = await waitForBrowserVoices(600);
     if (token !== activeAudioToken) return false;
 
-    const hasArabic = /[\u0600-\u06FF]/.test(cleanedText);
+    const hasArabic = isPredominantlyArabic(cleanedText);
     const speakLang: AppLanguage = hasArabic ? 'ar' : effectiveLang;
-    const matchedVoice = selectBrowserVoice(voices, speakLang);
-    const targetBcp47 = speakLang === 'ar' || speakLang === 'tzm' ? 'ar-MA' : BROWSER_TTS_LANGS[speakLang] || 'ar-MA';
+    const effectiveLocale = hasArabic
+      ? speechLocale === 'ar'
+        ? 'ar'
+        : 'ar-MA'
+      : speechLocale;
+    const matchedVoice = selectBrowserVoice(voices, speakLang, effectiveLocale);
+    const targetBcp47 =
+      effectiveLocale === 'ar-MA'
+        ? 'ar-MA'
+        : effectiveLocale === 'ar'
+          ? 'ar'
+          : BROWSER_TTS_LANGS[speakLang] || 'ar-MA';
 
     const chunks = splitTextForBrowserSpeech(cleanedText, 220);
     let started = false;
@@ -697,13 +869,17 @@ async function speakWithBrowser(
 export async function speakHuman(
   text: string,
   lang: AppLanguage,
-  callbacks?: SpeakCallbacks
+  callbacks?: SpeakCallbacks,
+  arabicVariant?: ArabicVariant
 ): Promise<boolean> {
-  // Ignore browser/Chrome locale: Arabic script ALWAYS forces Darija ('ar')
-  const effectiveLang: AppLanguage = /[\u0600-\u06FF]/.test(text)
+  // Ignore browser/Chrome locale: ONLY the answer's language controls voice locale
+  const effectiveLang: AppLanguage = isPredominantlyArabic(text)
     ? 'ar'
     : detectLanguageFromText(text, lang);
-  const cleanedText = cleanTextForSpeech(text, effectiveLang);
+  const resolvedVariant: ArabicVariant | undefined =
+    effectiveLang === 'ar' ? (arabicVariant ?? detectArabicVariant(text)) : undefined;
+  const speechLocale = resolveSpeechLocale(effectiveLang, text, resolvedVariant);
+  const cleanedText = cleanTextForSpeech(text, effectiveLang, resolvedVariant);
   if (!cleanedText) {
     callbacks?.onEnd?.();
     return false;
@@ -717,7 +893,7 @@ export async function speakHuman(
     const res = await fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: cleanedText, lang: effectiveLang }),
+      body: JSON.stringify({ text: cleanedText, lang: effectiveLang, speechLocale }),
     });
     if (token !== activeAudioToken) return false;
 
@@ -753,7 +929,7 @@ export async function speakHuman(
         audio.onerror = () => {
           if (token !== activeAudioToken) return;
           stopSpeaking();
-          void speakWithBrowser(cleanedText, effectiveLang, activeAudioToken, callbacks);
+          void speakWithBrowser(cleanedText, effectiveLang, speechLocale, activeAudioToken, callbacks);
         };
         callbacks?.onStart?.();
         await audio.play();
@@ -764,5 +940,5 @@ export async function speakHuman(
     if (token !== activeAudioToken) return false;
   }
 
-  return speakWithBrowser(cleanedText, effectiveLang, token, callbacks);
+  return speakWithBrowser(cleanedText, effectiveLang, speechLocale, token, callbacks);
 }
