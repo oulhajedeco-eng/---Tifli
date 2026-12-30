@@ -3,9 +3,11 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Register service worker for full offline capability
-registerSW({
-  immediate: true,
-});
+// Register service worker in production builds for full offline capability
+if (import.meta.env.PROD) {
+  registerSW({
+    immediate: true,
+  });
+}
 
 createRoot(document.getElementById('root')!).render(<App />);

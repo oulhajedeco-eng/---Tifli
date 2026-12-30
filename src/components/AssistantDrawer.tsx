@@ -27,7 +27,6 @@ import {
 import { formatTimeHM, generateId } from '../utils/dateUtils';
 import {
   detectLanguageFromText,
-  fetchTtsStatus,
   getSpeechRecognitionCtor,
   isHumanAudioSupported,
   SPEECH_RECOGNITION_LANGS,
@@ -35,8 +34,6 @@ import {
   stopSpeaking,
   unlockAudioOnGesture,
   type SpeechRecognitionInstance,
-  type TtsProviderName,
-  type TtsStatus,
 } from '../utils/speechHelper';
 
 interface AssistantDrawerProps {
@@ -59,11 +56,6 @@ const VOICE_TEST_SAMPLES: Record<AppLanguage, string> = {
   nl: 'Hallo, ik ben je stemassistent in Tifli.',
   de: 'Hallo, ich bin dein Sprachassistent in Tifli.',
   it: 'Ciao, sono il tuo assistente vocale in Tifli.',
-};
-
-const PROVIDER_LABELS: Record<Exclude<TtsProviderName, null>, string> = {
-  elevenlabs: 'ElevenLabs (صوت بشري)',
-  browser_tts: 'الصوت ديال المتصفح',
 };
 
 function loadSavedCurrentLang(): AppLanguage {
@@ -117,13 +109,9 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
   const [loading, setLoading] = useState(false);
   const [uploadingAudio, setUploadingAudio] = useState(false);
 
-  // Voice output (Server Human TTS: ElevenLabs -> Google Wavenet -> Gemini -> Automatic Browser TTS fallback)
+  // Voice output (Browser speechSynthesis only)
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
-  const [voiceLoadingId, setVoiceLoadingId] = useState<string | null>(null);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [activeProvider, setActiveProvider] = useState<TtsProviderName>(null);
-  const [ttsStatus, setTtsStatus] = useState<TtsStatus | null>(null);
   const [testingVoice, setTestingVoice] = useState(false);
 
   // Voice input (STT)
@@ -168,21 +156,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
     }
   };
 
-  // Load TTS provider status when drawer or settings panel opens
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    void fetchTtsStatus().then((status) => {
-      if (active) {
-        setTtsStatus(status);
-        setActiveProvider(status.activeProvider);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [open, settingsOpen]);
-
   const babyData = useMemo(
     () => buildBabyAssistantData(db, currentLang, aiT),
     [db, currentLang, aiT]
@@ -214,35 +187,21 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
   const silenceAll = useCallback(() => {
     stopSpeaking();
     setSpeakingId(null);
-    setVoiceLoadingId(null);
     setTestingVoice(false);
   }, []);
 
   const playReplyVoice = useCallback((id: string, text: string, lang: AppLanguage) => {
     if (!audioSupported) return;
     unlockAudioOnGesture();
-    setVoiceError(null);
-    setVoiceLoadingId(id);
     const targetLang: AppLanguage = /[\u0600-\u06FF]/.test(text)
       ? 'ar'
       : detectLanguageFromText(text, lang);
-    void speakHuman(text, targetLang, {
-      onStart: (provider) => {
-        setVoiceLoadingId((curr) => (curr === id ? null : curr));
+    speakHuman(text, targetLang, {
+      onStart: () => {
         setSpeakingId(id);
-        if (provider) setActiveProvider(provider);
-      },
-      onFallback: () => {
-        setVoiceLoadingId((curr) => (curr === id ? null : curr));
-        setActiveProvider('browser_tts');
       },
       onEnd: () => {
-        setVoiceLoadingId((curr) => (curr === id ? null : curr));
         setSpeakingId((curr) => (curr === id ? null : curr));
-        if (id === 'voice-test') setTestingVoice(false);
-      },
-      onError: () => {
-        setVoiceLoadingId((curr) => (curr === id ? null : curr));
         if (id === 'voice-test') setTestingVoice(false);
       },
     });
@@ -254,7 +213,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
       return;
     }
     setTestingVoice(true);
-    setVoiceError(null);
     const sample = VOICE_TEST_SAMPLES[currentLang] || VOICE_TEST_SAMPLES.ar;
     playReplyVoice('voice-test', sample, currentLang);
   };
@@ -270,7 +228,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
     stopMic();
     silenceAll();
     setMicError(null);
-    setVoiceError(null);
     setInput('');
     transcriptRef.current = '';
     messagesRef.current = [];
@@ -337,7 +294,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
       silenceAll();
       unlockAudioOnGesture();
       setMicError(null);
-      setVoiceError(null);
       setSettingsOpen(false);
 
       // Strict rule: ONLY the question's language controls the reply and voice (ignore browser/Chrome language)
@@ -673,21 +629,11 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
         </div>
 
         {/* Active Speaking Stop Bar */}
-        {(speakingId || voiceLoadingId) && !settingsOpen && (
+        {speakingId && !settingsOpen && (
           <div className="px-4 sm:px-5 py-2 bg-[#EFFBEE] border-b border-[#A8E6A3]/60 flex items-center justify-between gap-2 shrink-0">
             <span className="text-xs font-bold text-[#15803D] flex items-center gap-2">
-              {voiceLoadingId ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Volume2 className="w-4 h-4 animate-pulse" />
-              )}
-              <span>
-                {voiceLoadingId
-                  ? 'كنوجد الصوت البشري...'
-                  : activeProvider
-                    ? PROVIDER_LABELS[activeProvider]
-                    : aiT.assistant.voiceOn}
-              </span>
+              <Volume2 className="w-4 h-4 animate-pulse" />
+              <span>{aiT.assistant.voiceOn}</span>
             </span>
             <button
               type="button"
@@ -695,21 +641,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
               className="min-h-[32px] px-3 rounded-xl bg-white border border-[#A8E6A3] text-[#15803D] text-xs font-bold cursor-pointer hover:bg-[#EFFBEE]"
             >
               {aiT.assistant.stopSpeaking}
-            </button>
-          </div>
-        )}
-
-        {/* Subtle gray fallback notice (never red, never stops the assistant) */}
-        {voiceError && !settingsOpen && (
-          <div className="px-4 py-1.5 bg-slate-100 border-b border-slate-200 text-slate-600 text-[11px] font-medium flex items-center justify-between gap-2 shrink-0">
-            <span>{voiceError}</span>
-            <button
-              type="button"
-              onClick={() => setVoiceError(null)}
-              className="text-slate-500 hover:text-slate-700 cursor-pointer shrink-0"
-              aria-label={aiT.common.close}
-            >
-              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
@@ -771,34 +702,12 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
               </div>
             </div>
 
-            {/* Human Voice Engine Status & Test Card (No API key input UI per platform rules) */}
+            {/* Browser Voice Test Card */}
             <div className="rounded-2xl bg-white border border-slate-200/80 p-4 space-y-3 shadow-xs">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">الصوت ديال المساعد</h3>
                 <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                  كيخدم بـ ElevenLabs عن طريق السيرفر إلا كان مضاف، و إلا ما كانش كيخدم مباشرة بصوت المتصفح (عربية ar-MA) بلا خطأ.
-                </p>
-              </div>
-
-              <div className="rounded-xl bg-[#F4F7F9] border border-slate-200/80 p-3 space-y-1.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-700">مفتاح ElevenLabs (اختياري)</span>
-                  <span
-                    className={`font-bold ${
-                      ttsStatus?.hasElevenLabs ? 'text-[#15803D]' : 'text-slate-500'
-                    }`}
-                  >
-                    {ttsStatus?.hasElevenLabs ? 'مفعل ✅' : 'ما مضافش'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-700">المحرك الشغال دابا</span>
-                  <span className="font-bold text-[#0E7490]">
-                    {activeProvider ? PROVIDER_LABELS[activeProvider] : 'الصوت ديال المتصفح'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
-                  لأمانك، زيد <span className="font-mono font-bold">ELEVENLABS_API_KEY</span> غير فـ <span className="font-bold">Settings &gt; Secrets</span>.
+                  كيخدم مباشرة بصوت المتصفح (speechSynthesis) باللغة العربية ar-MA.
                 </p>
               </div>
 
@@ -811,12 +720,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
                     : 'bg-[#0E7490] text-white hover:bg-[#0C637A]'
                 }`}
               >
-                {voiceLoadingId === 'voice-test' ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>كنوجد الصوت البشري...</span>
-                  </>
-                ) : speakingId === 'voice-test' ? (
+                {speakingId === 'voice-test' ? (
                   <>
                     <VolumeX className="w-4 h-4" />
                     <span>{aiT.assistant.stopSpeaking}</span>
@@ -828,12 +732,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
                   </>
                 )}
               </button>
-
-              {voiceError && (
-                <p className="text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2">
-                  {voiceError}
-                </p>
-              )}
             </div>
 
             {/* Clear Assistant Memory Card */}
@@ -893,7 +791,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
               messages.map((msg) => {
                 const isUser = msg.role === 'user';
                 const isThisSpeaking = speakingId === msg.id;
-                const isThisLoading = voiceLoadingId === msg.id;
                 return (
                   <div
                     key={msg.id}
@@ -955,25 +852,20 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
                             <button
                               type="button"
                               onClick={() => {
-                                if (isThisSpeaking || isThisLoading) {
+                                if (isThisSpeaking) {
                                   silenceAll();
                                 } else {
                                   playReplyVoice(msg.id, msg.text, msg.lang || currentLang);
                                 }
                               }}
                               className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg transition cursor-pointer ${
-                                isThisSpeaking || isThisLoading
+                                isThisSpeaking
                                   ? 'bg-[#EFFBEE] text-[#15803D]'
                                   : 'bg-slate-100 text-slate-600 hover:bg-[#EBF8FB] hover:text-[#0E7490]'
                               }`}
                               aria-label={isThisSpeaking ? aiT.assistant.stopSpeaking : aiT.assistant.speakMessage}
                             >
-                              {isThisLoading ? (
-                                <>
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                  <span>...</span>
-                                </>
-                              ) : isThisSpeaking ? (
+                              {isThisSpeaking ? (
                                 <>
                                   <VolumeX className="w-3 h-3" />
                                   <span>{aiT.assistant.stopSpeaking}</span>

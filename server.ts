@@ -475,47 +475,35 @@ async function startServer() {
     }
   });
 
-  // Voice provider status (booleans only, never exposes keys)
-  app.get('/api/tts/status', (_req: Request, res: Response) => {
-    const hasElevenLabs = Boolean(process.env.ELEVENLABS_API_KEY?.trim());
-    res.json({
-      hasElevenLabs,
-      activeProvider: hasElevenLabs ? 'elevenlabs' : 'browser_tts',
-    });
-  });
-
-  // Simple backend TTS proxy: ElevenLabs (from Secrets only) -> graceful fallback to browser speechSynthesis
+  // Single plain HTTP fetch to ElevenLabs (no WebSocket, no streaming). Always returns HTTP 200.
   app.post('/api/tts', async (req: Request, res: Response) => {
     const elevenKey = process.env.ELEVENLABS_API_KEY?.trim();
     if (!elevenKey) {
-      res.json({ ok: false, fallback: true, provider: null });
+      res.json({ ok: false });
       return;
     }
 
     const body = (req.body ?? {}) as { text?: unknown; lang?: unknown };
-    const text = sanitizeText(body.text, 1500);
+    const text = sanitizeText(body.text, 1200);
     if (!text) {
-      res.json({ ok: false, fallback: true, provider: null });
+      res.json({ ok: false });
       return;
     }
 
-    const rawLang = typeof body.lang === 'string' ? body.lang : 'ar';
-    const baseTtsLang = ALLOWED_LANGS.has(rawLang) ? rawLang : 'ar';
-    const lang = /[\u0600-\u06FF]/.test(text)
-      ? 'ar'
-      : detectServerLang(text, baseTtsLang);
+    const rawLang = typeof body.lang === 'string' && ALLOWED_LANGS.has(body.lang) ? body.lang : 'ar';
+    const lang = /[\u0600-\u06FF]/.test(text) ? 'ar' : detectServerLang(text, rawLang);
 
-    const voiceIdMap: Record<string, string> = {
+    const voiceMap: Record<string, string> = {
       ar: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-      fr: process.env.ELEVENLABS_VOICE_FR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-      en: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
-      es: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-      nl: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
-      de: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
-      it: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
       tzm: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      fr: process.env.ELEVENLABS_VOICE_FR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      es: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      en: process.env.ELEVENLABS_VOICE_EN?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      nl: process.env.ELEVENLABS_VOICE_EN?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      de: process.env.ELEVENLABS_VOICE_EN?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      it: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
     };
-    const voiceId = voiceIdMap[lang] || voiceIdMap.ar;
+    const voiceId = voiceMap[lang] || 'EXAVITQu4vr4xnSDxMaL';
 
     try {
       const elRes = await withTimeout(
@@ -532,34 +520,28 @@ async function startServer() {
             voice_settings: {
               stability: 0.45,
               similarity_boost: 0.75,
-              style: 0.3,
+              style: 0.30,
               speed: 0.95,
               use_speaker_boost: true,
             },
           }),
         }),
         10000,
-        'ElevenLabs TTS'
+        'ElevenLabs HTTP fetch'
       );
 
       if (elRes.ok) {
         const buf = Buffer.from(await elRes.arrayBuffer());
-        res.json({
-          ok: true,
-          audioBase64: buf.toString('base64'),
-          mimeType: 'audio/mpeg',
-          provider: 'elevenlabs',
-          lang,
-        });
-        return;
+        if (buf.length > 0) {
+          res.json({ ok: true, audioBase64: buf.toString('base64'), mimeType: 'audio/mpeg', lang });
+          return;
+        }
       }
-      console.warn('[api/tts] ElevenLabs unavailable, status:', elRes.status);
-    } catch (err) {
-      console.warn('[api/tts] ElevenLabs fallback:', err instanceof Error ? err.message : String(err));
+    } catch {
+      // Fall back quietly to browser speechSynthesis
     }
 
-    // Always return HTTP 200 so the browser falls back silently to speechSynthesis with zero console errors
-    res.json({ ok: false, fallback: true, provider: null });
+    res.json({ ok: false });
   });
 
   app.post('/api/transcribe-audio', express.json({ limit: '12mb' }), async (req: Request, res: Response) => {
@@ -618,6 +600,60 @@ async function startServer() {
         ws: false,
       },
       appType: 'spa',
+    });
+    // Vite 8 still injects /@vite/client with port 24678 even when hmr/ws are false,
+    // which throws "WebSocket closed without opened" in preview iframes.
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+let lastInsertedStyle;
+export class ErrorOverlay {}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement('afterend', style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+`);
     });
     app.use(vite.middlewares);
   } else {

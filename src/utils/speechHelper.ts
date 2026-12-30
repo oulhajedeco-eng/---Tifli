@@ -175,10 +175,7 @@ export function isBrowserTtsSupported(): boolean {
 }
 
 export function isHumanAudioSupported(): boolean {
-  return (
-    (typeof window !== 'undefined' && typeof Audio !== 'undefined') ||
-    isBrowserTtsSupported()
-  );
+  return isBrowserTtsSupported();
 }
 
 export interface SpeechRecognitionAlternativeLike {
@@ -227,16 +224,28 @@ export function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null 
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
-// Active audio playback state (Backend ElevenLabs -> Browser speechSynthesis)
+const BROWSER_TTS_LANGS: Record<AppLanguage, string> = {
+  ar: 'ar-MA',
+  fr: 'fr-FR',
+  en: 'en-US',
+  es: 'es-ES',
+  tzm: 'ar-MA',
+  nl: 'nl-NL',
+  de: 'de-DE',
+  it: 'it-IT',
+};
+
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 let activeAudioToken = 0;
 let sharedAudioEl: HTMLAudioElement | null = null;
+let audioUnlocked = false;
 let activeAudio: HTMLAudioElement | null = null;
 let activeObjectUrl: string | null = null;
-let activeAbortController: AbortController | null = null;
-let browserSpeechTimer: number | null = null;
-let cachedHasElevenLabs: boolean | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 
-function getSharedAudioElement(): HTMLAudioElement | null {
+function getSharedAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
   if (!sharedAudioEl) {
     sharedAudioEl = new Audio();
@@ -245,7 +254,6 @@ function getSharedAudioElement(): HTMLAudioElement | null {
   return sharedAudioEl;
 }
 
-// Call synchronously inside click/tap handlers so mobile browsers allow playback
 export function unlockAudioOnGesture(): void {
   if (isBrowserTtsSupported()) {
     try {
@@ -254,59 +262,44 @@ export function unlockAudioOnGesture(): void {
       // ignore
     }
   }
-  if (!cachedHasElevenLabs) return;
-  const el = getSharedAudioElement();
-  if (el && el.paused && !el.src) {
-    try {
-      el.muted = true;
-      el.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-      const p = el.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          el.pause();
-          el.currentTime = 0;
-          el.muted = false;
-        }).catch(() => {
-          el.muted = false;
+
+  if (audioUnlocked) return;
+  const audio = getSharedAudio();
+  if (!audio) return;
+
+  try {
+    audio.muted = true;
+    audio.src = SILENT_WAV_DATA_URI;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          audio.pause();
+          audio.currentTime = 0;
+          audio.muted = false;
+          audioUnlocked = true;
+        })
+        .catch(() => {
+          audio.muted = false;
         });
-      } else {
-        el.muted = false;
-      }
-    } catch {
-      el.muted = false;
+    } else {
+      audio.muted = false;
+      audioUnlocked = true;
     }
+  } catch {
+    audio.muted = false;
   }
 }
 
-function cancelBrowserSpeech(): void {
-  if (browserSpeechTimer !== null) {
-    window.clearTimeout(browserSpeechTimer);
-    browserSpeechTimer = null;
-  }
-  if (isBrowserTtsSupported()) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore
-    }
-  }
-}
-
-function releaseActiveAudio(): void {
-  if (activeAbortController) {
-    try {
-      activeAbortController.abort();
-    } catch {
-      // ignore
-    }
-    activeAbortController = null;
-  }
+export function stopSpeaking(): void {
+  activeAudioToken += 1;
+  activeUtterance = null;
   if (activeAudio) {
     try {
-      activeAudio.pause();
-      activeAudio.currentTime = 0;
       activeAudio.onended = null;
       activeAudio.onerror = null;
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
     } catch {
       // ignore
     }
@@ -320,49 +313,12 @@ function releaseActiveAudio(): void {
     }
     activeObjectUrl = null;
   }
-  cancelBrowserSpeech();
-}
-
-export function stopSpeaking(): void {
-  activeAudioToken += 1;
-  releaseActiveAudio();
-}
-
-export type TtsProviderName = 'elevenlabs' | 'browser_tts' | null;
-
-export interface TtsStatus {
-  hasElevenLabs: boolean;
-  activeProvider: TtsProviderName;
-}
-
-const BROWSER_TTS_LANGS: Record<AppLanguage, string> = {
-  ar: 'ar-MA',
-  fr: 'fr-FR',
-  en: 'en-US',
-  es: 'es-ES',
-  tzm: 'ar-MA',
-  nl: 'nl-NL',
-  de: 'de-DE',
-  it: 'it-IT',
-};
-
-function loadBrowserVoices(): Promise<SpeechSynthesisVoice[]> {
-  if (!isBrowserTtsSupported()) return Promise.resolve([]);
-  const existing = window.speechSynthesis.getVoices();
-  if (existing.length > 0) return Promise.resolve(existing);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      window.speechSynthesis.removeEventListener?.('voiceschanged', finish);
-      resolve(window.speechSynthesis.getVoices());
-    };
-    const timer = window.setTimeout(finish, 250);
-    window.speechSynthesis.addEventListener?.('voiceschanged', finish);
-  });
+  if (!isBrowserTtsSupported()) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // ignore
+  }
 }
 
 function selectBrowserVoice(
@@ -372,135 +328,75 @@ function selectBrowserVoice(
   if (voices.length === 0) return null;
 
   if (lang === 'ar' || lang === 'tzm') {
-    const arVoices = voices.filter(
-      (v) =>
-        v.lang.toLowerCase().startsWith('ar') ||
-        /arabic|hoda|layla|laila|salma|amira|zariyah|fatima|mouna|nadia/i.test(v.name)
-    );
+    const arVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ar'));
     return (
       arVoices.find((v) => v.lang.toLowerCase() === 'ar-ma') ||
-      arVoices.find((v) => /hoda|layla|laila|salma|amira|zariyah|fatima|mouna|nadia|female/i.test(v.name)) ||
-      arVoices.find((v) => v.lang.toLowerCase().startsWith('ar')) ||
+      arVoices[0] ||
       null
     );
   }
 
-  const target = (BROWSER_TTS_LANGS[lang] || 'en-US').toLowerCase();
+  const target = (BROWSER_TTS_LANGS[lang] || 'ar-MA').toLowerCase();
   const prefix = target.split('-')[0];
   return (
     voices.find((v) => v.lang.toLowerCase() === target) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith(`${prefix}-`)) ||
     voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) ||
     null
   );
 }
 
 interface SpeakCallbacks {
-  onStart?: (provider: TtsProviderName) => void;
-  onFallback?: () => void;
+  onStart?: () => void;
   onEnd?: () => void;
-  onError?: () => void;
 }
 
-async function speakWithBrowserTts(
+function speakWithBrowser(
   cleanedText: string,
-  lang: AppLanguage,
+  effectiveLang: AppLanguage,
   token: number,
   callbacks?: SpeakCallbacks
-): Promise<boolean> {
+): boolean {
   if (!isBrowserTtsSupported()) {
     callbacks?.onEnd?.();
     return false;
   }
 
-  const voices = await loadBrowserVoices();
-  if (token !== activeAudioToken) return false;
-
   try {
-    const wasBusy = window.speechSynthesis.speaking || window.speechSynthesis.pending;
-    if (wasBusy) {
-      cancelBrowserSpeech();
-    }
-
     const utterance = new SpeechSynthesisUtterance(cleanedText);
-    const targetLang = BROWSER_TTS_LANGS[lang] || 'ar-MA';
-    utterance.lang = targetLang;
+    activeUtterance = utterance;
+    utterance.lang = BROWSER_TTS_LANGS[effectiveLang] || 'ar-MA';
     utterance.rate = 0.95;
     utterance.pitch = 1.0;
 
-    const matchedVoice = selectBrowserVoice(voices, lang);
+    const voices = window.speechSynthesis.getVoices();
+    const matchedVoice = selectBrowserVoice(voices, effectiveLang);
     if (matchedVoice) {
       utterance.voice = matchedVoice;
     }
 
     utterance.onstart = () => {
       if (token !== activeAudioToken) return;
-      callbacks?.onStart?.('browser_tts');
+      callbacks?.onStart?.();
     };
     utterance.onend = () => {
+      if (activeUtterance === utterance) activeUtterance = null;
       if (token !== activeAudioToken) return;
       callbacks?.onEnd?.();
     };
     utterance.onerror = () => {
+      if (activeUtterance === utterance) activeUtterance = null;
       if (token !== activeAudioToken) return;
       callbacks?.onEnd?.();
     };
 
-    callbacks?.onStart?.('browser_tts');
-
-    const startSpeak = () => {
-      if (token !== activeAudioToken) return;
-      try {
-        window.speechSynthesis.resume?.();
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        callbacks?.onEnd?.();
-      }
-    };
-
-    if (wasBusy) {
-      browserSpeechTimer = window.setTimeout(startSpeak, 50);
-    } else {
-      startSpeak();
-    }
+    callbacks?.onStart?.();
+    window.speechSynthesis.speak(utterance);
     return true;
   } catch {
-    if (token !== activeAudioToken) return false;
+    activeUtterance = null;
     callbacks?.onEnd?.();
     return false;
   }
-}
-
-export async function fetchTtsStatus(): Promise<TtsStatus> {
-  try {
-    const res = await fetch('/api/tts/status');
-    if (!res.ok) {
-      cachedHasElevenLabs = false;
-      return { hasElevenLabs: false, activeProvider: 'browser_tts' };
-    }
-    const data = (await res.json()) as {
-      hasElevenLabs?: boolean;
-      activeProvider?: string;
-    };
-    const hasElevenLabs = Boolean(data.hasElevenLabs);
-    cachedHasElevenLabs = hasElevenLabs;
-    return {
-      hasElevenLabs,
-      activeProvider: hasElevenLabs ? 'elevenlabs' : 'browser_tts',
-    };
-  } catch {
-    cachedHasElevenLabs = false;
-    return { hasElevenLabs: false, activeProvider: 'browser_tts' };
-  }
-}
-
-function base64ToBlob(base64: string, mimeType: string): Blob {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mimeType });
 }
 
 export async function speakHuman(
@@ -508,12 +404,6 @@ export async function speakHuman(
   lang: AppLanguage,
   callbacks?: SpeakCallbacks
 ): Promise<boolean> {
-  if (!isHumanAudioSupported()) {
-    callbacks?.onEnd?.();
-    return false;
-  }
-
-  // Strictly lock voice language to the reply text itself (ignore browser/Chrome language)
   const effectiveLang: AppLanguage = /[\u0600-\u06FF]/.test(text)
     ? 'ar'
     : detectLanguageFromText(text, lang);
@@ -526,80 +416,57 @@ export async function speakHuman(
   stopSpeaking();
   const token = activeAudioToken;
 
-  // If backend ElevenLabs isn't configured, go straight to browser speechSynthesis without network noise
-  if (cachedHasElevenLabs === false) {
-    return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
-  }
-
-  const controller = new AbortController();
-  activeAbortController = controller;
-
+  // Try ONE plain HTTP fetch via backend (no WebSocket, no persistent connection)
   try {
     const res = await fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: cleanedText, lang: effectiveLang }),
-      signal: controller.signal,
     });
-
     if (token !== activeAudioToken) return false;
 
-    if (!res.ok) {
-      activeAbortController = null;
-      cachedHasElevenLabs = false;
-      callbacks?.onFallback?.();
-      return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        audioBase64?: string;
+        mimeType?: string;
+      };
+      if (token !== activeAudioToken) return false;
+
+      if (data.ok && data.audioBase64) {
+        const binary = atob(data.audioBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: data.mimeType || 'audio/mpeg' });
+        const url = URL.createObjectURL(blob);
+        const audio = getSharedAudio() || new Audio();
+        audio.onended = null;
+        audio.onerror = null;
+        audio.muted = false;
+        audio.src = url;
+        audio.currentTime = 0;
+        activeObjectUrl = url;
+        activeAudio = audio;
+        audio.onended = () => {
+          if (token !== activeAudioToken) return;
+          stopSpeaking();
+          callbacks?.onEnd?.();
+        };
+        audio.onerror = () => {
+          if (token !== activeAudioToken) return;
+          stopSpeaking();
+          speakWithBrowser(cleanedText, effectiveLang, activeAudioToken, callbacks);
+        };
+        callbacks?.onStart?.();
+        await audio.play();
+        return true;
+      }
     }
-
-    const payload = (await res.json()) as {
-      ok?: boolean;
-      audioBase64?: string;
-      mimeType?: string;
-      provider?: TtsProviderName;
-    };
-
+  } catch {
     if (token !== activeAudioToken) return false;
-
-    if (!payload.ok || !payload.audioBase64) {
-      activeAbortController = null;
-      callbacks?.onFallback?.();
-      return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
-    }
-
-    const blob = base64ToBlob(payload.audioBase64, payload.mimeType || 'audio/mpeg');
-    const objectUrl = URL.createObjectURL(blob);
-    const audio = getSharedAudioElement() || new Audio();
-    audio.muted = false;
-    audio.src = objectUrl;
-    audio.currentTime = 0;
-    activeObjectUrl = objectUrl;
-    activeAudio = audio;
-    activeAbortController = null;
-
-    audio.onended = () => {
-      if (token !== activeAudioToken) return;
-      releaseActiveAudio();
-      callbacks?.onEnd?.();
-    };
-    audio.onerror = () => {
-      if (token !== activeAudioToken) return;
-      releaseActiveAudio();
-      callbacks?.onFallback?.();
-      void speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
-    };
-
-    callbacks?.onStart?.('elevenlabs');
-    await audio.play();
-    return true;
-  } catch (err) {
-    if (token !== activeAudioToken) return false;
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      releaseActiveAudio();
-      callbacks?.onEnd?.();
-      return false;
-    }
-    releaseActiveAudio();
-    callbacks?.onFallback?.();
-    return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
   }
+
+  return speakWithBrowser(cleanedText, effectiveLang, token, callbacks);
 }
