@@ -227,14 +227,14 @@ export function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null 
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
-// Active audio playback state (Server Human TTS -> Automatic Browser TTS fallback)
+// Active audio playback state (Backend ElevenLabs -> Browser speechSynthesis)
 let activeAudioToken = 0;
 let sharedAudioEl: HTMLAudioElement | null = null;
 let activeAudio: HTMLAudioElement | null = null;
 let activeObjectUrl: string | null = null;
 let activeAbortController: AbortController | null = null;
-let activeUtterance: SpeechSynthesisUtterance | null = null;
 let browserSpeechTimer: number | null = null;
+let cachedHasElevenLabs: boolean | null = null;
 
 function getSharedAudioElement(): HTMLAudioElement | null {
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
@@ -245,7 +245,7 @@ function getSharedAudioElement(): HTMLAudioElement | null {
   return sharedAudioEl;
 }
 
-// Call synchronously inside click/tap handlers so Chrome Mobile & iOS Safari allow async TTS playback
+// Call synchronously inside click/tap handlers so mobile browsers allow playback
 export function unlockAudioOnGesture(): void {
   if (isBrowserTtsSupported()) {
     try {
@@ -254,11 +254,11 @@ export function unlockAudioOnGesture(): void {
       // ignore
     }
   }
+  if (!cachedHasElevenLabs) return;
   const el = getSharedAudioElement();
   if (el && el.paused && !el.src) {
     try {
       el.muted = true;
-      // Silent 1-sample WAV unlocks media playback without sound or permission prompts
       el.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
       const p = el.play();
       if (p && typeof p.then === 'function') {
@@ -283,7 +283,6 @@ function cancelBrowserSpeech(): void {
     window.clearTimeout(browserSpeechTimer);
     browserSpeechTimer = null;
   }
-  activeUtterance = null;
   if (isBrowserTtsSupported()) {
     try {
       window.speechSynthesis.cancel();
@@ -329,22 +328,15 @@ export function stopSpeaking(): void {
   releaseActiveAudio();
 }
 
-export type TtsProviderName =
-  | 'elevenlabs'
-  | 'google_wavenet'
-  | 'gemini_tts'
-  | 'browser_tts'
-  | null;
+export type TtsProviderName = 'elevenlabs' | 'browser_tts' | null;
 
 export interface TtsStatus {
   hasElevenLabs: boolean;
-  hasGoogleTts: boolean;
-  hasGeminiTts: boolean;
   activeProvider: TtsProviderName;
 }
 
 const BROWSER_TTS_LANGS: Record<AppLanguage, string> = {
-  ar: 'ar-SA',
+  ar: 'ar-MA',
   fr: 'fr-FR',
   en: 'en-US',
   es: 'es-ES',
@@ -368,7 +360,7 @@ function loadBrowserVoices(): Promise<SpeechSynthesisVoice[]> {
       window.speechSynthesis.removeEventListener?.('voiceschanged', finish);
       resolve(window.speechSynthesis.getVoices());
     };
-    const timer = window.setTimeout(finish, 300);
+    const timer = window.setTimeout(finish, 250);
     window.speechSynthesis.addEventListener?.('voiceschanged', finish);
   });
 }
@@ -381,13 +373,14 @@ function selectBrowserVoice(
 
   if (lang === 'ar' || lang === 'tzm') {
     const arVoices = voices.filter(
-      (v) => v.lang.toLowerCase().startsWith('ar') || /arabic|hoda|layla|laila|salma|amira|zariyah|fatima|naay|majed/i.test(v.name)
+      (v) =>
+        v.lang.toLowerCase().startsWith('ar') ||
+        /arabic|hoda|layla|laila|salma|amira|zariyah|fatima|mouna|nadia/i.test(v.name)
     );
     return (
-      arVoices.find((v) => /hoda|layla|laila|salma|amira|zariyah|fatima|mouna|nadia|female/i.test(v.name)) ||
       arVoices.find((v) => v.lang.toLowerCase() === 'ar-ma') ||
-      arVoices.find((v) => v.lang.toLowerCase() === 'ar-sa') ||
-      arVoices[0] ||
+      arVoices.find((v) => /hoda|layla|laila|salma|amira|zariyah|fatima|mouna|nadia|female/i.test(v.name)) ||
+      arVoices.find((v) => v.lang.toLowerCase().startsWith('ar')) ||
       null
     );
   }
@@ -402,19 +395,20 @@ function selectBrowserVoice(
   );
 }
 
+interface SpeakCallbacks {
+  onStart?: (provider: TtsProviderName) => void;
+  onFallback?: () => void;
+  onEnd?: () => void;
+  onError?: () => void;
+}
+
 async function speakWithBrowserTts(
   cleanedText: string,
   lang: AppLanguage,
   token: number,
-  callbacks?: {
-    onStart?: (provider: TtsProviderName) => void;
-    onFallback?: () => void;
-    onEnd?: () => void;
-    onError?: (reason: 'unavailable' | 'autoplay' | 'network') => void;
-  }
+  callbacks?: SpeakCallbacks
 ): Promise<boolean> {
   if (!isBrowserTtsSupported()) {
-    callbacks?.onError?.('unavailable');
     callbacks?.onEnd?.();
     return false;
   }
@@ -427,17 +421,17 @@ async function speakWithBrowserTts(
     if (wasBusy) {
       cancelBrowserSpeech();
     }
+
     const utterance = new SpeechSynthesisUtterance(cleanedText);
-    activeUtterance = utterance;
+    const targetLang = BROWSER_TTS_LANGS[lang] || 'ar-MA';
+    utterance.lang = targetLang;
+    utterance.rate = 0.95;
+    utterance.pitch = 1.0;
+
     const matchedVoice = selectBrowserVoice(voices, lang);
     if (matchedVoice) {
       utterance.voice = matchedVoice;
-      utterance.lang = matchedVoice.lang;
-    } else {
-      utterance.lang = BROWSER_TTS_LANGS[lang] || 'ar-SA';
     }
-    utterance.rate = lang === 'ar' ? 0.9 : 1.0;
-    utterance.pitch = lang === 'ar' ? 1.02 : 1.0;
 
     utterance.onstart = () => {
       if (token !== activeAudioToken) return;
@@ -445,16 +439,13 @@ async function speakWithBrowserTts(
     };
     utterance.onend = () => {
       if (token !== activeAudioToken) return;
-      activeUtterance = null;
       callbacks?.onEnd?.();
     };
     utterance.onerror = () => {
       if (token !== activeAudioToken) return;
-      activeUtterance = null;
       callbacks?.onEnd?.();
     };
 
-    callbacks?.onFallback?.();
     callbacks?.onStart?.('browser_tts');
 
     const startSpeak = () => {
@@ -475,8 +466,6 @@ async function speakWithBrowserTts(
     return true;
   } catch {
     if (token !== activeAudioToken) return false;
-    activeUtterance = null;
-    callbacks?.onError?.('unavailable');
     callbacks?.onEnd?.();
     return false;
   }
@@ -486,28 +475,22 @@ export async function fetchTtsStatus(): Promise<TtsStatus> {
   try {
     const res = await fetch('/api/tts/status');
     if (!res.ok) {
-      return { hasElevenLabs: false, hasGoogleTts: false, hasGeminiTts: false, activeProvider: null };
+      cachedHasElevenLabs = false;
+      return { hasElevenLabs: false, activeProvider: 'browser_tts' };
     }
     const data = (await res.json()) as {
       hasElevenLabs?: boolean;
-      hasGoogleTts?: boolean;
-      hasGeminiTts?: boolean;
       activeProvider?: string;
     };
-    const activeProvider: TtsProviderName =
-      data.activeProvider === 'elevenlabs' ||
-      data.activeProvider === 'google_wavenet' ||
-      data.activeProvider === 'gemini_tts'
-        ? data.activeProvider
-        : null;
+    const hasElevenLabs = Boolean(data.hasElevenLabs);
+    cachedHasElevenLabs = hasElevenLabs;
     return {
-      hasElevenLabs: Boolean(data.hasElevenLabs),
-      hasGoogleTts: Boolean(data.hasGoogleTts),
-      hasGeminiTts: Boolean(data.hasGeminiTts),
-      activeProvider,
+      hasElevenLabs,
+      activeProvider: hasElevenLabs ? 'elevenlabs' : 'browser_tts',
     };
   } catch {
-    return { hasElevenLabs: false, hasGoogleTts: false, hasGeminiTts: false, activeProvider: null };
+    cachedHasElevenLabs = false;
+    return { hasElevenLabs: false, activeProvider: 'browser_tts' };
   }
 }
 
@@ -523,20 +506,14 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 export async function speakHuman(
   text: string,
   lang: AppLanguage,
-  callbacks?: {
-    onStart?: (provider: TtsProviderName) => void;
-    onFallback?: () => void;
-    onEnd?: () => void;
-    onError?: (reason: 'unavailable' | 'autoplay' | 'network') => void;
-  }
+  callbacks?: SpeakCallbacks
 ): Promise<boolean> {
   if (!isHumanAudioSupported()) {
-    callbacks?.onError?.('unavailable');
     callbacks?.onEnd?.();
     return false;
   }
 
-  // Strictly lock voice language to the reply text itself (Arabic -> Arabic voice, French -> French voice)
+  // Strictly lock voice language to the reply text itself (ignore browser/Chrome language)
   const effectiveLang: AppLanguage = /[\u0600-\u06FF]/.test(text)
     ? 'ar'
     : detectLanguageFromText(text, lang);
@@ -548,6 +525,12 @@ export async function speakHuman(
 
   stopSpeaking();
   const token = activeAudioToken;
+
+  // If backend ElevenLabs isn't configured, go straight to browser speechSynthesis without network noise
+  if (cachedHasElevenLabs === false) {
+    return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
+  }
+
   const controller = new AbortController();
   activeAbortController = controller;
 
@@ -563,10 +546,13 @@ export async function speakHuman(
 
     if (!res.ok) {
       activeAbortController = null;
+      cachedHasElevenLabs = false;
+      callbacks?.onFallback?.();
       return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
     }
 
     const payload = (await res.json()) as {
+      ok?: boolean;
       audioBase64?: string;
       mimeType?: string;
       provider?: TtsProviderName;
@@ -574,8 +560,9 @@ export async function speakHuman(
 
     if (token !== activeAudioToken) return false;
 
-    if (!payload.audioBase64) {
+    if (!payload.ok || !payload.audioBase64) {
       activeAbortController = null;
+      callbacks?.onFallback?.();
       return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
     }
 
@@ -597,10 +584,11 @@ export async function speakHuman(
     audio.onerror = () => {
       if (token !== activeAudioToken) return;
       releaseActiveAudio();
+      callbacks?.onFallback?.();
       void speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
     };
 
-    callbacks?.onStart?.(payload.provider ?? null);
+    callbacks?.onStart?.('elevenlabs');
     await audio.play();
     return true;
   } catch (err) {
@@ -610,8 +598,8 @@ export async function speakHuman(
       callbacks?.onEnd?.();
       return false;
     }
-    // Any server, network, or mobile autoplay error -> fall back seamlessly to Browser TTS
     releaseActiveAudio();
+    callbacks?.onFallback?.();
     return await speakWithBrowserTts(cleanedText, effectiveLang, token, callbacks);
   }
 }

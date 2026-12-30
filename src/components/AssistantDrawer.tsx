@@ -63,9 +63,7 @@ const VOICE_TEST_SAMPLES: Record<AppLanguage, string> = {
 
 const PROVIDER_LABELS: Record<Exclude<TtsProviderName, null>, string> = {
   elevenlabs: 'ElevenLabs (صوت بشري)',
-  google_wavenet: 'Google Wavenet (صوت بشري)',
-  gemini_tts: 'Gemini Voice (صوت بشري)',
-  browser_tts: 'الصوت العادي (المتصفح)',
+  browser_tts: 'الصوت ديال المتصفح',
 };
 
 function loadSavedCurrentLang(): AppLanguage {
@@ -237,7 +235,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
       onFallback: () => {
         setVoiceLoadingId((curr) => (curr === id ? null : curr));
         setActiveProvider('browser_tts');
-        setVoiceError('خدام بالصوت العادي دابا');
       },
       onEnd: () => {
         setVoiceLoadingId((curr) => (curr === id ? null : curr));
@@ -247,7 +244,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
       onError: () => {
         setVoiceLoadingId((curr) => (curr === id ? null : curr));
         if (id === 'voice-test') setTestingVoice(false);
-        setVoiceError('خدام بالصوت العادي دابا');
       },
     });
   }, [audioSupported]);
@@ -780,7 +776,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
               <div>
                 <h3 className="text-sm font-bold text-slate-900">الصوت ديال المساعد</h3>
                 <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                  كيحاول ديما بالصوت البشري عبر السيرفر (ElevenLabs ← Google Wavenet ← Gemini Voice). وإلى ما كانش متوفر، كيرجع تلقائيا للصوت العادي ديال المتصفح بنفس لغة السؤال باش ما يوقفش المساعد.
+                  كيخدم بـ ElevenLabs عن طريق السيرفر إلا كان مضاف، و إلا ما كانش كيخدم مباشرة بصوت المتصفح (عربية ar-MA) بلا خطأ.
                 </p>
               </div>
 
@@ -798,11 +794,11 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({ open, onClose 
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-slate-700">المحرك الشغال دابا</span>
                   <span className="font-bold text-[#0E7490]">
-                    {activeProvider ? PROVIDER_LABELS[activeProvider] : 'جاري الفحص...'}
+                    {activeProvider ? PROVIDER_LABELS[activeProvider] : 'الصوت ديال المتصفح'}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
-                  لأمانك، باش تفعل ElevenLabs أو Google Wavenet زيد المتغير <span className="font-mono font-bold">ELEVENLABS_API_KEY</span> أو <span className="font-mono font-bold">GOOGLE_TTS_API_KEY</span> فـ <span className="font-bold">Settings &gt; Secrets</span>.
+                  لأمانك، زيد <span className="font-mono font-bold">ELEVENLABS_API_KEY</span> غير فـ <span className="font-bold">Settings &gt; Secrets</span>.
                 </p>
               </div>
 

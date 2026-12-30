@@ -475,27 +475,27 @@ async function startServer() {
     }
   });
 
-  // Human TTS provider status (booleans only, never exposes keys)
+  // Voice provider status (booleans only, never exposes keys)
   app.get('/api/tts/status', (_req: Request, res: Response) => {
-    const hasElevenLabs = Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_API_KEY.trim());
-    const hasGoogleTts = Boolean(process.env.GOOGLE_TTS_API_KEY && process.env.GOOGLE_TTS_API_KEY.trim());
-    const hasGeminiTts = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
-    const activeProvider = hasElevenLabs
-      ? 'elevenlabs'
-      : hasGoogleTts
-        ? 'google_wavenet'
-        : hasGeminiTts
-          ? 'gemini_tts'
-          : 'none';
-    res.json({ hasElevenLabs, hasGoogleTts, hasGeminiTts, activeProvider });
+    const hasElevenLabs = Boolean(process.env.ELEVENLABS_API_KEY?.trim());
+    res.json({
+      hasElevenLabs,
+      activeProvider: hasElevenLabs ? 'elevenlabs' : 'browser_tts',
+    });
   });
 
-  // Human-quality TTS proxy: ElevenLabs -> Google Cloud Wavenet -> Gemini 3.8 Flash Lite TTS
+  // Simple backend TTS proxy: ElevenLabs (from Secrets only) -> graceful fallback to browser speechSynthesis
   app.post('/api/tts', async (req: Request, res: Response) => {
+    const elevenKey = process.env.ELEVENLABS_API_KEY?.trim();
+    if (!elevenKey) {
+      res.json({ ok: false, fallback: true, provider: null });
+      return;
+    }
+
     const body = (req.body ?? {}) as { text?: unknown; lang?: unknown };
     const text = sanitizeText(body.text, 1500);
     if (!text) {
-      res.status(400).json({ error: 'TEXT_REQUIRED', message: 'Text is required for TTS.' });
+      res.json({ ok: false, fallback: true, provider: null });
       return;
     }
 
@@ -505,176 +505,61 @@ async function startServer() {
       ? 'ar'
       : detectServerLang(text, baseTtsLang);
 
-    // 1. ElevenLabs API (primary human voice — eleven_multilingual_v2, warm gentle Moroccan woman tone)
-    const elevenKey = process.env.ELEVENLABS_API_KEY?.trim();
-    if (elevenKey) {
-      const voiceIdMap: Record<string, string> = {
-        ar: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL', // warm, gentle female multilingual voice
-        fr: process.env.ELEVENLABS_VOICE_FR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-        en: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
-        es: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-        nl: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
-        de: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
-        it: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-        tzm: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
-      };
-      const voiceId = voiceIdMap[lang] || voiceIdMap.ar;
-      try {
-        const elRes = await withTimeout(
-          fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
-            method: 'POST',
-            headers: {
-              'xi-api-key': elevenKey,
-              'Content-Type': 'application/json',
-              Accept: 'audio/mpeg',
+    const voiceIdMap: Record<string, string> = {
+      ar: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      fr: process.env.ELEVENLABS_VOICE_FR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      en: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
+      es: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      nl: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
+      de: process.env.ELEVENLABS_VOICE_EN?.trim() || '21m00Tcm4TlvDq8ikWAM',
+      it: process.env.ELEVENLABS_VOICE_ES?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+      tzm: process.env.ELEVENLABS_VOICE_AR?.trim() || 'EXAVITQu4vr4xnSDxMaL',
+    };
+    const voiceId = voiceIdMap[lang] || voiceIdMap.ar;
+
+    try {
+      const elRes = await withTimeout(
+        fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
+          method: 'POST',
+          headers: {
+            'xi-api-key': elevenKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text,
+            model_id: 'eleven_multilingual_v2',
+            voice_settings: {
+              stability: 0.45,
+              similarity_boost: 0.75,
+              style: 0.3,
+              speed: 0.95,
+              use_speaker_boost: true,
             },
-            body: JSON.stringify({
-              text,
-              model_id: 'eleven_multilingual_v2',
-              voice_settings: {
-                stability: 0.45,
-                similarity_boost: 0.75,
-                style: 0.30,
-                speed: 0.95,
-                use_speaker_boost: true,
-              },
-            }),
           }),
-          12000,
-          'ElevenLabs TTS'
-        );
-        if (elRes.ok) {
-          const buf = Buffer.from(await elRes.arrayBuffer());
-          res.json({
-            audioBase64: buf.toString('base64'),
-            mimeType: 'audio/mpeg',
-            provider: 'elevenlabs',
-            lang,
-          });
-          return;
-        }
-        console.error('[api/tts:elevenlabs]', elRes.status, await elRes.text().catch(() => ''));
-      } catch (err) {
-        console.error('[api/tts:elevenlabs]', err instanceof Error ? err.message : String(err));
+        }),
+        10000,
+        'ElevenLabs TTS'
+      );
+
+      if (elRes.ok) {
+        const buf = Buffer.from(await elRes.arrayBuffer());
+        res.json({
+          ok: true,
+          audioBase64: buf.toString('base64'),
+          mimeType: 'audio/mpeg',
+          provider: 'elevenlabs',
+          lang,
+        });
+        return;
       }
+      console.warn('[api/tts] ElevenLabs unavailable, status:', elRes.status);
+    } catch (err) {
+      console.warn('[api/tts] ElevenLabs fallback:', err instanceof Error ? err.message : String(err));
     }
 
-    // 2. Google Cloud Text-to-Speech (Wavenet fallback)
-    const googleTtsKey = process.env.GOOGLE_TTS_API_KEY?.trim();
-    if (googleTtsKey) {
-      const wavenetMap: Record<string, { languageCode: string; name: string }> = {
-        ar: { languageCode: 'ar-XA', name: 'ar-XA-Wavenet-A' }, // warm female Arabic voice
-        fr: { languageCode: 'fr-FR', name: 'fr-FR-Wavenet-A' },
-        en: { languageCode: 'en-US', name: 'en-US-Wavenet-F' },
-        es: { languageCode: 'es-ES', name: 'es-ES-Wavenet-A' },
-        nl: { languageCode: 'nl-NL', name: 'nl-NL-Wavenet-A' },
-        de: { languageCode: 'de-DE', name: 'de-DE-Wavenet-A' },
-        it: { languageCode: 'it-IT', name: 'it-IT-Wavenet-A' },
-        tzm: { languageCode: 'ar-XA', name: 'ar-XA-Wavenet-A' },
-      };
-      const voiceCfg = wavenetMap[lang] || wavenetMap.ar;
-      try {
-        const gRes = await withTimeout(
-          fetch(`https://texttospeech.googleapis.com/v1/text:synthesize?key=${encodeURIComponent(googleTtsKey)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              input: { text },
-              voice: voiceCfg,
-              audioConfig: { audioEncoding: 'MP3', speakingRate: lang === 'ar' ? 0.95 : 1.0 },
-            }),
-          }),
-          12000,
-          'Google Cloud TTS'
-        );
-        if (gRes.ok) {
-          const gData = (await gRes.json()) as { audioContent?: string };
-          if (gData.audioContent) {
-            res.json({
-              audioBase64: gData.audioContent,
-              mimeType: 'audio/mp3',
-              provider: 'google_wavenet',
-              lang,
-            });
-            return;
-          }
-        }
-        console.error('[api/tts:google_wavenet]', gRes.status, await gRes.text().catch(() => ''));
-      } catch (err) {
-        console.error('[api/tts:google_wavenet]', err instanceof Error ? err.message : String(err));
-      }
-    }
-
-    // 3. Gemini 3.8 Flash Lite TTS (warm gentle female human voice via server-side GEMINI_API_KEY on v1beta)
-    const audioAi = getAudioGenAIClient();
-    if (audioAi) {
-      const geminiLangMap: Record<string, { language: string; voice: string; style: string }> = {
-        ar: {
-          language: 'ar-SA',
-          voice: 'Kore',
-          style: 'Warm, gentle, affectionate Moroccan woman voice speaking clean home Moroccan Darija calmly and slowly (0.95x pace), like a caring doctor reassuring a mother with clear pauses between short sentences. ALWAYS speak in Arabic, NEVER in French.',
-        },
-        fr: {
-          language: 'fr-FR',
-          voice: 'Kore',
-          style: 'Warm, clear natural French female voice, calm and reassuring',
-        },
-        en: {
-          language: 'en-US',
-          voice: 'Kore',
-          style: 'Warm, clear natural English female voice, calm and reassuring',
-        },
-        es: {
-          language: 'es-ES',
-          voice: 'Kore',
-          style: 'Warm, clear natural Spanish female voice, calm and reassuring',
-        },
-        nl: { language: 'nl-NL', voice: 'Kore', style: 'Warm, clear natural Dutch voice' },
-        de: { language: 'de-DE', voice: 'Kore', style: 'Warm, clear natural German voice' },
-        it: { language: 'it-IT', voice: 'Kore', style: 'Warm, clear natural Italian voice' },
-        tzm: { language: 'ar-SA', voice: 'Kore', style: 'Warm, gentle, clear natural female voice' },
-      };
-      const cfg = geminiLangMap[lang] || geminiLangMap.ar;
-      try {
-        const interaction = await withTimeout(
-          audioAi.interactions.create({
-            model: 'gemini-3.8-flash-lite-tts',
-            input: [
-              {
-                type: 'text',
-                text,
-                annotations: [{ type: 'speech_metadata', style: cfg.style }],
-              },
-            ],
-            response_format: { type: 'audio' },
-            generation_config: {
-              speech_config: [{ language: cfg.language, voice: cfg.voice }],
-            },
-            store: false,
-          }),
-          6000,
-          'Gemini TTS'
-        );
-        const audio = interaction.output_audio;
-        if (audio?.data) {
-          res.json({
-            audioBase64: audio.data,
-            mimeType: audio.mime_type || 'audio/wav',
-            provider: 'gemini_tts',
-            lang,
-          });
-          return;
-        }
-      } catch (err) {
-        console.error('[api/tts:gemini]', err instanceof Error ? err.message : String(err));
-      }
-    }
-
-    res.status(503).json({
-      error: 'TTS_UNAVAILABLE',
-      provider: null,
-      message: 'Human voice TTS provider is unavailable right now.',
-    });
+    // Always return HTTP 200 so the browser falls back silently to speechSynthesis with zero console errors
+    res.json({ ok: false, fallback: true, provider: null });
   });
 
   app.post('/api/transcribe-audio', express.json({ limit: '12mb' }), async (req: Request, res: Response) => {
